@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/workspace.js";
-import { versions, prior, target, asset } from "../public/review.js";
+import {
+  reviewRows,
+  versions,
+  prior,
+  target,
+  asset,
+} from "../public/review.js";
 
 function database() {
   const db = new DatabaseSync(":memory:");
@@ -85,4 +91,19 @@ test("temporary preview retention never truncates saved versions", () => {
     )[0].revision,
     1,
   );
+});
+
+test("first load and file switches always use the requested artwork", () => {
+  const saved = { revision: 1, note: "First" };
+  const details = { history: [saved] };
+  const previous = { revision: 1, svg: "<svg/>" };
+  assert.equal(reviewRows(details, null, "a.svg", null, [])[0], saved);
+  assert.equal(
+    reviewRows(details, null, "b.svg", "a.svg", [previous])[0],
+    saved,
+  );
+  const withDraft = { ...details, drafts: [{ id: 2, base: 1 }] };
+  const rows = reviewRows(withDraft, null, "a.svg", "a.svg", [previous]);
+  assert.equal(rows[0].revision, -2);
+  assert.equal(rows[1], previous);
 });

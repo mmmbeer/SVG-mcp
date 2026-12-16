@@ -13,6 +13,12 @@ export function versions({ history, drafts = [], source }, step) {
   if (source) rows.push({ revision: 0, note: "Original upload" });
   return rows;
 }
+export function reviewRows(details, step, name, active, items) {
+  const rows = versions(details, step);
+  if (name !== active) return rows;
+  const cached = new Map(items.map((item) => [item.revision, item]));
+  return rows.map((row) => cached.get(row.revision) ?? row);
+}
 export function target(step) {
   return step.draft ? -step.draft : step.revision;
 }

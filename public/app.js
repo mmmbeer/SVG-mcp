@@ -1,4 +1,4 @@
-import { versions, target, label, prior, asset } from "./review.js";
+import { reviewRows, target, label, prior, asset } from "./review.js";
 import { checkTools } from "./check-tools.js";
 const $ = (id) => document.getElementById(id);
 const icons = {
@@ -391,13 +391,9 @@ async function load(name, demo = false, step = null) {
   } else {
     const details = await (await api("history?" + path)).json();
     if (request !== serial) return;
-    for (const row of versions(details, step)) {
-      const cached =
-        name === active &&
-        !sample &&
-        items.find((i) => i.revision === row.revision);
-      rows.push(cached ?? row);
-    }
+    rows.push(
+      ...reviewRows(details, step, name, sample ? null : active, items),
+    );
   }
   if (demo && step)
     rows.splice(
