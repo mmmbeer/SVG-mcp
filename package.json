@@ -9,7 +9,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "smoke": "node scripts/smoke.js",
-    "files": "node scripts/files.js"
+    "files": "node scripts/files.js",
+    "smoke:anonymous": "node scripts/anonymous.js"
   },
   "type": "module",
   "dependencies": {

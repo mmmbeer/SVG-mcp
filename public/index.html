@@ -110,37 +110,57 @@
       <form method="dialog"><button aria-label="Close">×</button></form>
       <h1>Connect an agent</h1>
       <p>
-        Use Streamable HTTP with a bearer token. Each key opens a separate
-        workspace.
+        In ChatGPT, add a custom MCP server. Paste the URL below and select
+        <strong>No authentication</strong>.
       </p>
-      <label>MCP endpoint</label>
+      <label for="address">MCP endpoint</label>
       <div class="input">
         <input id="address" readonly /><button id="urlcopy">Copy</button>
       </div>
-      <label for="key">Workspace key</label>
-      <div class="input">
-        <input
-          type="password"
-          id="key"
-          autocomplete="off"
-          placeholder="Paste a key or create one"
-        /><button id="keycopy">Copy</button>
-      </div>
-      <p id="notice">
-        Your browser remembers the key. Keep a backup. Anyone with it can edit
-        all files in this workspace. Files expire after 30 days without writes.
+      <p>
+        Ask ChatGPT to create a workspace and give you a review link. Open the
+        link to follow edits and download files.
       </p>
-      <div class="row">
-        <button id="new">Create new key</button
-        ><button id="open" class="primary">Open workspace</button>
-      </div>
+      <p>
+        Anyone with the link can view the entire workspace. Files expire after
+        30 days without writes.
+      </p>
+      <button id="checkConnection" class="primary">
+        Test anonymous connection
+      </button>
+      <p role="status" id="testResult" hidden></p>
       <details>
-        <summary>Codex configuration</summary>
+        <summary>Other clients and existing bearer keys</summary>
         <p>
-          Set SVG_MCP_KEY in the environment that launches Codex. Add this to
-          ~/.codex/config.toml and restart the client.
+          For a client that supports bearer tokens, create or reuse a key here.
+          ChatGPT handles its own workspace keys.
         </p>
-        <pre id="config"></pre>
+        <label for="key">Workspace key</label>
+        <div class="input">
+          <input
+            type="password"
+            id="key"
+            autocomplete="off"
+            placeholder="Paste a key or create one"
+          /><button id="keycopy">Copy</button>
+        </div>
+        <p id="notice">
+          Your browser remembers the key. Keep a backup. Anyone with it can edit
+          all files in this workspace. Files expire after 30 days without
+          writes.
+        </p>
+        <div class="row">
+          <button id="new">Create new key</button
+          ><button id="open" class="primary">Open workspace</button>
+        </div>
+        <details>
+          <summary>Codex configuration</summary>
+          <p>
+            Set SVG_MCP_KEY in the environment that launches Codex. Add this to
+            ~/.codex/config.toml and restart the client.
+          </p>
+          <pre id="config"></pre>
+        </details>
       </details>
     </dialog>
     <dialog id="catalog">

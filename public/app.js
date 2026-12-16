@@ -22,7 +22,9 @@ function historyReplace() {
   location.reload();
 }
 const review = new URLSearchParams(location.hash.slice(1)).get("review");
-const token = review || localStorage.getItem("svgKey");
+const token = review !== null ? review : localStorage.getItem("svgKey");
+// A new review fragment must never leave the previous workspace visible.
+window.addEventListener("hashchange", () => location.reload());
 const endpoint = location.origin + "/mcp";
 let mode = "preview",
   zoom = 1,
@@ -400,3 +402,49 @@ else {
   setInterval(refresh, 5000);
   document.addEventListener("visibilitychange", refresh);
 }
+
+// Exercise the public Streamable HTTP handshake without sending a bearer key,
+// creating a workspace, or requesting access to any artwork.
+$("checkConnection").onclick = async () => {
+  const status = $("testResult");
+  $("checkConnection").disabled = true;
+  status.hidden = false;
+  status.textContent = "Checking the MCP endpoint…";
+  const send = async (method, params, id) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      credentials: "omit",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    if (!response.ok) throw Error("HTTP " + response.status);
+    if (id === undefined) return;
+    const message = await response.json();
+    if (message.error || !message.result) throw Error("MCP request failed");
+    return message.result;
+  };
+  try {
+    await send(
+      "initialize",
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "SVG MCP reviewer", version: "1.1" },
+      },
+      1,
+    );
+    await send("notifications/initialized", {});
+    const { tools } = await send("tools/list", {}, 2);
+    if (!tools.some((t) => t.name === "create_workspace"))
+      throw Error("Workspace creation is unavailable");
+    status.textContent =
+      "Connected without authentication. " + tools.length + " tools available.";
+  } catch (e) {
+    status.textContent = "Connection failed. " + e.message;
+  } finally {
+    $("checkConnection").disabled = false;
+  }
+};
