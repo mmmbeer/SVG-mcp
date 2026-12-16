@@ -91,7 +91,9 @@ async function render() {
   text(
     "sync",
     s.ranges +
-      " connector ranges. " +
+      " connector ranges (" +
+      (s.provider || "pending") +
+      "). " +
       (s.lastSync
         ? "Last updated " + new Date(s.lastSync).toLocaleString() + "."
         : "Waiting for first update."),
