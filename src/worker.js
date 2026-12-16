@@ -1,3 +1,6 @@
+import { gateway, control, unauthorized } from "./gateway.js";
+import { price } from "./limits.js";
+export { Control } from "./control.js";
 import webpWasm from "@jsquash/webp/codec/enc/webp_enc.wasm";
 import webpFactory from "@jsquash/webp/codec/enc/webp_enc.js";
 import { initEmscriptenModule } from "@jsquash/webp/utils.js";
@@ -83,7 +86,15 @@ export class Workspace extends DurableObject {
   get store() {
     return (this.db ??= new Store(this.ctx.storage.sql));
   }
+  images = new Map();
+  retain(key, value, size) {
+    if (size > 3000000) return;
+    if (this.images.size >= 3)
+      this.images.delete(this.images.keys().next().value);
+    this.images.set(key, value);
+  }
   async alarm() {
+    this.images.clear();
     await this.ctx.storage.deleteAll();
     this.db = undefined;
   }
@@ -99,7 +110,7 @@ export class Workspace extends DurableObject {
       return true;
     });
   }
-  async run(tool, args, link, anonymous, grant) {
+  async run(tool, args, link, anonymous, grant, requestID) {
     if (anonymous && !(await this.ctx.storage.get("anonymous")))
       return errorResult(
         "Workspace unavailable. Use the original workspaceKey in its original chat or create_workspace for a new project.",
@@ -135,6 +146,54 @@ export class Workspace extends DurableObject {
           resumedSessionsRevoked: true,
         });
       }
+      const read = tools[tool].definition.annotations.readOnlyHint;
+      const cached =
+        read &&
+        [
+          "render",
+          "render_high_resolution",
+          "preview_svg",
+          "compare",
+          "export_artwork",
+          "validate_rendering",
+        ].includes(tool);
+      const key = await hash(
+        JSON.stringify([tool, args, read ? null : requestID]),
+      );
+      const sql = this.ctx.storage.sql;
+      const replay = !read && requestID != null;
+      if (replay) {
+        sql.exec(
+          "CREATE TABLE IF NOT EXISTS recent_requests (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+        );
+      }
+      const duplicate = () =>
+        replay &&
+        sql
+          .exec(
+            "SELECT id FROM recent_requests WHERE id=? AND expires>?",
+            key,
+            Date.now(),
+          )
+          .toArray().length;
+      if (duplicate())
+        return errorResult(
+          "Duplicate request. Check workspace history before retrying.",
+        );
+      const hit = cached ? this.images.get(key) : null;
+      const charge = hit ? ["read", 1] : price(tool, args, read);
+      const budget = await control(this.env).spend(
+        link.split("view_").pop(),
+        ...charge,
+      );
+      if (!budget.ok)
+        return errorResult(
+          budget.reason + ". Retry after " + budget.seconds + " seconds.",
+        );
+      if (hit) {
+        if (this.images.get(key) === hit) return hit;
+        return errorResult("Workspace changed. Request the current revision.");
+      }
       if (
         tools[tool].image ||
         ["render", "compare", "preview_edit", "edit", "batch_edit"].includes(
@@ -152,7 +211,18 @@ export class Workspace extends DurableObject {
       }
       const store = this.store;
       const { png, ...payload } = this.ctx.storage.transactionSync(() => {
+        if (duplicate())
+          throw Error("Duplicate request. Check workspace history.");
         const output = store.execute(tool, args, link);
+        if (replay && !output.dryRun) {
+          sql.exec("DELETE FROM recent_requests WHERE expires<=?", Date.now());
+          sql.exec(
+            "INSERT OR REPLACE INTO recent_requests VALUES (?,?)",
+            key,
+            Date.now() + 120000,
+          );
+        }
+        if (!read) this.images.clear();
         if (this.ctx.storage.sql.databaseSize > 48000000)
           throw Error("Workspace storage limit reached");
         return output;
@@ -170,6 +240,12 @@ export class Workspace extends DurableObject {
           mimeType: "image/png",
           data: Buffer.from(png).toString("base64"),
         });
+      if (cached)
+        this.retain(
+          key,
+          { content },
+          content.reduce((n, v) => n + (v.text || v.data).length, 0),
+        );
       return { content };
     } catch (e) {
       return errorResult(e.message);
@@ -198,11 +274,10 @@ export class Workspace extends DurableObject {
       if (p === "/api/proof") {
         await setup(wasm, ...faces);
         const item = s.get(name, rev);
-        return binary(
-          render(item, { size: 768 }).png,
-          "image/png",
-          "proof.png",
-        );
+        const key = "proof:" + name + ":" + item.revision;
+        const png = this.images.get(key) ?? render(item, { size: 768 }).png;
+        this.retain(key, png, png.byteLength);
+        return binary(png, "image/png", "proof.png");
       }
       if (p === "/api/svg")
         return binary(s.get(name, rev).svg, "image/svg+xml", name);
@@ -236,7 +311,7 @@ const errorResult = (message) => ({
 const result = (value) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
 });
-async function mcpRequest(req, env, auth) {
+async function mcpRequest(req, env) {
   let data;
   try {
     data = await body(req);
@@ -245,21 +320,46 @@ async function mcpRequest(req, env, auth) {
   }
   // Do not route an envelope of calls through the authority of its first item.
   if (Array.isArray(data)) return failure("Use one MCP message per request");
-  const bearer = auth.kind === "svg";
+  if (
+    !req.headers.get("Authorization") &&
+    !["initialize", "ping", "notifications/initialized", "tools/list"].includes(
+      data?.method,
+    )
+  ) {
+    await control(env).rejected("OAuth");
+    return unauthorized();
+  }
   const server = new Server(
     { name: "svg-mcp", version: "2.1.0" },
     {
       capabilities: { tools: {} },
-      instructions: instructions(bearer),
+      instructions: instructions(false),
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: catalog(bearer),
+    tools: catalog(false),
   }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const { name, arguments: input = {}, _meta } = params;
     try {
-      if (!bearer && name === "create_workspace") {
+      if (
+        [
+          "create_workspace",
+          "resume_workspace",
+          "validate",
+          "pair_browser",
+        ].includes(name)
+      ) {
+        const b = await control(env).spend(
+          "setup",
+          ...price(name, input, name === "validate"),
+        );
+        if (!b.ok)
+          return errorResult(
+            b.reason + ". Retry after " + b.seconds + " seconds.",
+          );
+      }
+      if (name === "create_workspace") {
         if (Object.keys(input).length)
           return errorResult("create_workspace takes no arguments.");
         const workspaceKey = newKey();
@@ -273,7 +373,7 @@ async function mcpRequest(req, env, auth) {
             "Reuse workspaceKey only with this SVG MCP server. Keep it private. Share the complete reviewUrl with the user now, including its fragment. Post progress and save early versions as you work.",
         });
       }
-      if (!bearer && name === "resume_workspace") {
+      if (name === "resume_workspace") {
         if (
           Object.keys(input).length !== 1 ||
           typeof input.workspaceId !== "string" ||
@@ -297,24 +397,17 @@ async function mcpRequest(req, env, auth) {
             "Keep workspaceKey private. Ask the owner to enter only approvalCode in the original paired browser on the workspace review page under Connect an agent within 10 minutes. Then call workspace. Session expires in 24 hours.",
         });
       }
-      if (!(name === "pair_browser" && !bearer) && !Object.hasOwn(tools, name))
+      if (name !== "pair_browser" && !Object.hasOwn(tools, name))
         return errorResult("Unknown tool");
-      if (!bearer && name === "validate")
+      if (name === "validate")
         return result(inspect(tools.validate.schema.parse(input).svg, 0, 0));
       const { workspaceKey, ...args } = input;
-      if (bearer && Object.hasOwn(input, "workspaceKey"))
-        return errorResult(
-          "Do not combine bearer and anonymous workspace access",
-        );
-      const { id, grant } = bearer
-        ? { id: await hash(auth.value) }
-        : await session(workspaceKey, _meta);
+      const { id, grant } = await session(workspaceKey, _meta);
       if (
-        !bearer &&
-        (JSON.stringify(args).includes(workspaceKey) ||
-          /(?:ws_[A-Za-z0-9_-]{43}|rs_[0-9a-f]{64}_\d{13}_[A-Za-z0-9_-]{43})/.test(
-            JSON.stringify(args),
-          ))
+        JSON.stringify(args).includes(workspaceKey) ||
+        /(?:ws_[A-Za-z0-9_-]{43}|rs_[0-9a-f]{64}_\d{13}_[A-Za-z0-9_-]{43})/.test(
+          JSON.stringify(args),
+        )
       )
         return errorResult(
           "Keep the private workspaceKey out of artwork, filenames, and progress notes.",
@@ -324,8 +417,9 @@ async function mcpRequest(req, env, auth) {
         name,
         args,
         link,
-        !bearer,
+        true,
         grant,
+        data.id,
       );
     } catch (e) {
       return errorResult(e.message);
@@ -361,14 +455,8 @@ async function route(req, env) {
       status: 405,
       headers: { Allow: mcp || approval ? "POST" : "GET" },
     });
-  if (
-    !(
-      await env.LIMIT.limit({
-        key: req.headers.get("CF-Connecting-IP") || "local",
-      })
-    ).success
-  )
-    return failure("Rate limit reached", 429);
+  if (mcp) return mcpRequest(req, env);
+  const group = u.pathname.split("/").pop();
   if (approval) {
     if (
       origin !== u.origin ||
@@ -383,6 +471,8 @@ async function route(req, env) {
         !/^[0-9a-f]{64}$/.test(secret)
       )
         return failure("Invalid request");
+      const b = await control(env).spend(workspaceId.slice(5), "edit", 3);
+      if (!b.ok) return failure(b.reason, 429);
       await env.WORKSPACES.getByName(workspaceId.slice(5)).allow(
         secret,
         challenge,
@@ -401,13 +491,25 @@ async function route(req, env) {
       { error: "Invalid or missing workspace credential" },
       { status: 401, headers: { "WWW-Authenticate": "Bearer" } },
     );
-  if (mcp) return mcpRequest(req, env, auth);
+
   const id = auth.kind === "view" ? auth.value : await hash(auth.value);
+  const b = await control(env).spend(id, ...price(group, {}, true));
+  if (!b.ok)
+    return json(
+      { error: b.reason },
+      {
+        status: b.reason === "paused" ? 503 : 429,
+        headers: { "Retry-After": String(b.seconds) },
+      },
+    );
   return env.WORKSPACES.getByName(id).fetch(new Request(u.href));
 }
 export default {
-  async fetch(req, env) {
-    const r = await route(req, env);
+  async scheduled(event, env) {
+    await control(env).sync();
+  },
+  async fetch(req, env, ctx) {
+    const r = await gateway(req, env, ctx, route);
     const out = new Response(r.body, r);
     out.headers.set("Cache-Control", "no-store");
     out.headers.set("Referrer-Policy", "no-referrer");

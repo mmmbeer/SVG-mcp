@@ -4,6 +4,9 @@
   "main": "src/worker.js",
   "rules": [{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }],
   "minify": true,
+  "keep_vars": true,
+  "triggers": { "crons": ["17 4 * * *"] },
+  "limits": { "cpu_ms": 30000 },
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
@@ -15,10 +18,26 @@
     "run_worker_first": true,
   },
   "durable_objects": {
-    "bindings": [{ "name": "WORKSPACES", "class_name": "Workspace" }],
+    "bindings": [
+      { "name": "WORKSPACES", "class_name": "Workspace" },
+      { "name": "CONTROL", "class_name": "Control" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Workspace"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Workspace"] },
+    { "tag": "v2", "new_sqlite_classes": ["Control"] },
+  ],
   "ratelimits": [
+    {
+      "name": "BURST",
+      "namespace_id": "49137",
+      "simple": { "limit": 30, "period": 10 },
+    },
+    {
+      "name": "REPORT",
+      "namespace_id": "49138",
+      "simple": { "limit": 1, "period": 60 },
+    },
     {
       "name": "LIMIT",
       "namespace_id": "49136",

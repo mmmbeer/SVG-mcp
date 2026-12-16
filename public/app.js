@@ -1,6 +1,6 @@
 import { fidelity } from "./fidelity.js";
 import { reviewRows, target, label, prior, asset } from "./review.js";
-import { checkTools } from "./check-tools.js";
+
 const $ = (id) => document.getElementById(id);
 const icons = {
   code: "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
@@ -20,10 +20,6 @@ const make = (tag, text, cls) => {
   if (cls) e.className = cls;
   return e;
 };
-function historyReplace() {
-  window.history.replaceState(null, "", "/");
-  location.reload();
-}
 const review =
   new URLSearchParams(location.hash.slice(1)).get("review") ??
   (location.pathname.startsWith("/review") ? "" : null);
@@ -53,6 +49,9 @@ const api = async (path) => {
   const r = await fetch("/api/" + path, {
     headers: { Authorization: "Bearer " + token },
   });
+  if (r.status === 401) location.replace("/admin" + location.hash);
+  if (r.status === 429 || r.status === 503)
+    retryAt = Date.now() + 1000 * Number(r.headers.get("Retry-After") || 60);
   if (!r.ok) throw Error((await r.json()).error || "Request failed");
   return r;
 };
@@ -458,9 +457,10 @@ async function example() {
   };
   await load("alpine.svg", true);
 }
-let busy = false;
+let busy = false,
+  retryAt = 0;
 async function refresh() {
-  if (busy || document.hidden || !token) return;
+  if (Date.now() < retryAt || busy || document.hidden || !token) return;
   busy = true;
   try {
     const state = await (await api("state")).json();
@@ -518,46 +518,16 @@ $("files").onchange = () => {
   return load(followFile).catch((e) => toast(e.message));
 };
 $("address").value = endpoint;
-$("config").textContent =
-  '[mcp_servers.svg]\nurl = "' +
-  endpoint +
-  '"\nbearer_token_env_var = "SVG_MCP_KEY"';
-$("connect").onclick = () => {
-  $("key").value = review ? "" : token || "";
-  $("settings").showModal();
+$("connect").onclick = () => $("settings").showModal();
+$("urlcopy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(endpoint);
+    toast("Endpoint copied");
+  } catch {
+    $("address").select();
+  }
 };
-$("new").onclick = () => {
-  $("key").value =
-    "svg_" +
-    Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) =>
-      x.toString(16).padStart(2, "0"),
-    ).join("");
-  $("notice").textContent =
-    "Copy this key to your agent and save a backup. Open workspace to remember it in this browser. Files expire after 30 days without writes.";
-};
-$("open").onclick = () => {
-  if (!/^svg_[a-f0-9]{64}$/.test($("key").value))
-    return ($("notice").textContent = "Paste a valid key or create a new one.");
-  localStorage.setItem("svgKey", $("key").value);
-  historyReplace();
-};
-for (const [id, field] of [
-  ["urlcopy", "address"],
-  ["keycopy", "key"],
-])
-  $(id).onclick = async () => {
-    if (!$(field).value)
-      return ($("notice").textContent =
-        "Create a key first or paste an existing one.");
-    try {
-      await navigator.clipboard.writeText($(field).value);
-      $(id).textContent = "Copied";
-      setTimeout(() => ($(id).textContent = "Copy"), 1600);
-    } catch {
-      $(field).select();
-      $("notice").textContent = "Copy the selected value with your keyboard.";
-    }
-  };
+$("checkConnection").onclick = () => location.assign("/admin");
 $("tools").onclick = async () => {
   $("catalog").showModal();
   const tools = await (await fetch("/tools.json")).json();
@@ -580,53 +550,6 @@ else {
   setInterval(refresh, 3000);
   document.addEventListener("visibilitychange", refresh);
 }
-
-// Exercise the public Streamable HTTP handshake without sending a bearer key,
-// creating a workspace, or requesting access to any artwork.
-$("checkConnection").onclick = async () => {
-  const status = $("testResult");
-  $("checkConnection").disabled = true;
-  status.hidden = false;
-  status.textContent = "Checking the MCP endpoint…";
-  const send = async (method, params, id) => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      credentials: "omit",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-    });
-    if (!response.ok) throw Error("HTTP " + response.status);
-    if (id === undefined) return;
-    const message = await response.json();
-    if (message.error || !message.result) throw Error("MCP request failed");
-    return message.result;
-  };
-  try {
-    await send(
-      "initialize",
-      {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "SVG MCP reviewer", version: "1.1" },
-      },
-      1,
-    );
-    await send("notifications/initialized", {});
-    const { tools } = await send("tools/list", {}, 2);
-    checkTools(tools);
-    status.textContent =
-      "Connected without authentication. " +
-      tools.length +
-      " tool definitions checked.";
-  } catch (e) {
-    status.textContent = "Connection failed. " + e.message;
-  } finally {
-    $("checkConnection").disabled = false;
-  }
-};
 
 if (/^view_[a-f0-9]{64}$/.test(review)) {
   $("pairing").hidden = false;
