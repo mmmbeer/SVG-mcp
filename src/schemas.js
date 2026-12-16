@@ -23,6 +23,14 @@ const op = (a, props = {}) =>
   z.strictObject({ action: z.literal(a), selector: sel, ...props });
 const actions = z.discriminatedUnion("action", [
   op("set", { attributes: attr }),
+  op("recolor", { selector: sel.optional(), from: str.min(1), to: str.min(1) }),
+  op("transform", {
+    value: str
+      .min(1)
+      .describe("SVG transform list, e.g. translate(24 0) rotate(15 50 50)"),
+    prepend: bool,
+  }),
+  op("bake", { precision: ix.max(10).optional() }),
   op("append", { tag: str, attributes: attr, text: str.optional() }),
   op("remove"),
   op("duplicate", { attributes: attr }),
@@ -218,5 +226,23 @@ add(
   "export_batch",
   "Get latest SVGs in a ZIP as base64. For large files use read_svg separately or download from review page.",
   { names: list },
+  true,
+);
+
+add(
+  "preview_edit",
+  "Render proposed operations against the current revision without saving. Returns a PNG and change statistics. Use the same arguments with edit and dryRun false to commit, omitting rendering options.",
+  {
+    ...preview,
+    ...current,
+    operations: ops.operations,
+    mode: z.enum(["split", "overlay", "diff", "result"]).default("split"),
+  },
+  true,
+);
+add(
+  "palette",
+  "List explicit fill, stroke, color and gradient stop colors. Use edit with recolor to change matching paints.",
+  target,
   true,
 );

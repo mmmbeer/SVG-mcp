@@ -1,5 +1,5 @@
 import { zipSync } from "fflate";
-import { check, parse, serialize, inspect } from "./svg.js";
+import { paints, check, parse, serialize, inspect } from "./svg.js";
 import { measure, apply } from "./vector.js";
 import { render, trace } from "./images.js";
 import { tools } from "./schemas.js";
@@ -191,6 +191,16 @@ export class Store {
         });
         return { dryRun: a.dryRun, files: rows };
       }
+      case "preview_edit": {
+        const original = this.current(a);
+        const { svg, results } = apply(original.svg, a.operations);
+        return {
+          results,
+          ...render({ svg }, a, a.mode === "result" ? null : original),
+        };
+      }
+      case "palette":
+        return paints(parse(this.get(name, revision).svg));
       case "render":
         return render(this.get(name, revision), a);
       case "compare": {

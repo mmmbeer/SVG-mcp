@@ -41,6 +41,7 @@ export class Workspace extends DurableObject {
   }
   async alarm() {
     await this.ctx.storage.deleteAll();
+    this.store = new Store(this.ctx.storage.sql);
   }
   async fetch(req) {
     const url = new URL(req.url),
@@ -66,7 +67,7 @@ export class Workspace extends DurableObject {
       }));
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         try {
-          if (["render", "compare"].includes(params.name))
+          if (["render", "compare", "preview_edit"].includes(params.name))
             await setup(wasm, font);
           const link = url.origin + "/#review=" + req.headers.get("X-Review");
           const { png, ...result } = this.ctx.storage.transactionSync(() => {

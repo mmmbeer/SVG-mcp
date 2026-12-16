@@ -106,3 +106,30 @@ test("traces real PNG, renders and compares revisions", async () => {
     131,
   );
 });
+test("recolors gradient stops and inline paint, then bakes path transforms", () => {
+  const svg =
+    '<svg><defs><linearGradient id="g"><stop stop-color="#fd0"/></linearGradient></defs><path d="M0 0L3 4" style="stroke: #FD0;fill:url(#g)"/></svg>';
+  const r = apply(svg, [
+    { action: "recolor", from: "#fd0", to: "#abcd01" },
+    { action: "transform", selector: "path", value: "translate(10 15)" },
+    { action: "bake", selector: "path" },
+  ]);
+  assert.equal(r.results[0].matches, 2);
+  assert.deepEqual(inspect(r.svg).elements.at(-1).end, { x: 13, y: 19 });
+  assert.throws(() => parse('<svg><use href="file.svg#x"/></svg>'));
+});
+test("self-contained CSS and symbols, with cycles and remote resources rejected", () => {
+  const svg =
+    '<svg><style>.cls-1{fill:#ae5;stroke:#fff}</style><defs><symbol id="tile"><rect class="cls-1" width="4" height="4"/></symbol></defs><use href="#tile"/></svg>';
+  assert.match(
+    apply(svg, [{ action: "recolor", from: "#ae5", to: "#000" }]).svg,
+    /fill:#000/,
+  );
+  assert.throws(
+    () => parse('<svg><g id="a"><use href="#a"/></g></svg>'),
+    /Circular/,
+  );
+  assert.throws(() =>
+    parse("<svg><style>.a{fill:url(https://example.org)}</style></svg>"),
+  );
+});

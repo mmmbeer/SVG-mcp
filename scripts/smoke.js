@@ -61,6 +61,14 @@ assert(
 );
 console.log("40-file preview, rollback and edit passed");
 const name = targets[0].name;
+const proposed = await run("preview_edit", {
+  name,
+  revision: 2,
+  operations: [{ action: "recolor", from: "blue", to: "red" }],
+  size: 128,
+});
+assert(proposed.image && proposed.changedPixels > 0);
+assert((await run("palette", { name })).colors.some((c) => c.paint === "blue"));
 const png = await run("render", { name, size: 128 });
 assert(png.image.startsWith("iVBOR"));
 assert((await run("compare", { name, size: 256 })).changedPixels > 0);

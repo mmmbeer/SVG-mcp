@@ -8,12 +8,12 @@ export const check = (ok, msg) => {
 export const serialize = (node) => new XMLSerializer().serializeToString(node);
 const ns = "http://www.w3.org/2000/svg";
 const tags = new Set(
-  "svg g title desc metadata defs path circle rect ellipse line polygon polyline linearGradient radialGradient stop clipPath mask pattern text tspan".split(
+  "svg g title desc style metadata defs symbol use marker textPath path circle rect ellipse line polygon polyline linearGradient radialGradient stop clipPath mask pattern text tspan".split(
     " ",
   ),
 );
 const attrs = new Set(
-  "xmlns xmlns:xlink version id class style viewBox preserveAspectRatio width height d points x y x1 y1 x2 y2 cx cy r rx ry dx dy fill fill-rule fill-opacity stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity opacity paint-order color transform vector-effect visibility display clip-path clip-rule clipPathUnits mask maskUnits maskContentUnits patternUnits patternTransform patternContentUnits gradientUnits gradientTransform spreadMethod offset stop-color stop-opacity fx fy fr font-family font-size font-weight font-style text-anchor dominant-baseline letter-spacing shape-rendering role aria-label pathLength desc xml:space".split(
+  "xmlns xmlns:xlink href xlink:href marker-start marker-end marker-mid markerWidth markerHeight markerUnits orient refX refY startOffset version id class style viewBox preserveAspectRatio width height d points x y x1 y1 x2 y2 cx cy r rx ry dx dy fill fill-rule fill-opacity stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity opacity paint-order color transform vector-effect visibility display clip-path clip-rule clipPathUnits mask maskUnits maskContentUnits patternUnits patternTransform patternContentUnits gradientUnits gradientTransform spreadMethod offset stop-color stop-opacity fx fy fr font-family font-size font-weight font-style text-anchor dominant-baseline letter-spacing shape-rendering role aria-label pathLength desc xml:space".split(
     " ",
   ),
 );
@@ -26,6 +26,43 @@ export function setAttrs(node, values) {
     if (value === null) node.removeAttribute(key);
     else node.setAttribute(key, String(value));
   }
+}
+function checkDeclarations(v) {
+  check(
+    v
+      .split(";")
+      .every(
+        (s) =>
+          !s.trim() ||
+          /^\s*(?:fill(?:-rule|-opacity)?|stroke(?:-[a-z]+)?|opacity|display|visibility|color|font-[a-z]+|stop-color|stop-opacity|vector-effect|clip-path|text-anchor)\s*:/i.test(
+            s,
+          ),
+      ),
+    "Use presentation attributes or simple inline styles",
+  );
+}
+function checkReferences(root, ids, warnings) {
+  let count = 0;
+  const seen = new Set();
+  function walk(el, depth) {
+    check(
+      !seen.has(el) && depth < 65 && ++count <= 36000,
+      "Circular or excessive references",
+    );
+    seen.add(el);
+    const id = (
+      el.getAttribute("href") || el.getAttribute("xlink:href")
+    )?.slice(1);
+    if (id) {
+      const target = ids.get(id);
+      if (!target) warnings.add("Missing reference #" + id);
+      else walk(target, depth + 1);
+    }
+    for (let c = el.firstChild; c; c = c.nextSibling)
+      if (c.nodeType === 1) walk(c, depth + 1);
+    seen.delete(el);
+  }
+  walk(root, 0);
 }
 export function parse(source) {
   check(Buffer.byteLength(source) <= 800000, "SVG exceeds 800 KB");
@@ -42,7 +79,7 @@ export function parse(source) {
   check(root?.tagName === "svg", "Expected SVG document");
   if (!root.hasAttribute("xmlns")) root.setAttribute("xmlns", ns);
   check(root.getAttribute("xmlns") === ns, "Invalid SVG namespace");
-  const ids = new Set(),
+  const ids = new Map(),
     nodes = [],
     warnings = new Set();
   function visit(el, depth) {
@@ -64,23 +101,16 @@ export function parse(source) {
         "Unsupported attribute " + k,
       );
       check(!depth || k !== "xmlns", "Nested namespace");
+      if (k === "href" || k === "xlink:href")
+        check(
+          /^#[\w.-]+$/.test(v),
+          "Only local fragment references are supported",
+        );
       if (k === "id") {
         check(v && !ids.has(v), "Missing or duplicate id " + v);
-        ids.add(v);
+        ids.set(v, el);
       }
-      if (k === "style")
-        check(
-          v
-            .split(";")
-            .every(
-              (s) =>
-                !s.trim() ||
-                /^\s*(?:fill(?:-rule|-opacity)?|stroke(?:-[a-z]+)?|opacity|display|visibility|color|font-[a-z]+|stop-color|stop-opacity|vector-effect|clip-path|text-anchor)\s*:/i.test(
-                  s,
-                ),
-            ),
-          "Use presentation attributes or simple inline styles",
-        );
+      if (k === "style") checkDeclarations(v);
       if (
         !k.startsWith("xmlns") &&
         !k.startsWith("data-") &&
@@ -93,6 +123,22 @@ export function parse(source) {
           "External references and CSS escapes are disabled",
         );
       }
+    }
+    if (tag === "style") {
+      const css = el.textContent.replace(/\/\*[^]*?\*\//g, "");
+      check(
+        !/[\\@<>"']|url\s*\(/i.test(css.replace(/url\(\s*#[\w.-]+\s*\)/gi, "")),
+        "Use self-contained CSS rules",
+      );
+      const rest = css.replace(
+        /([\w.#,*\s>-]+)\{([^{}]*)\}/g,
+        (_, selector, body) => {
+          checkDeclarations(body);
+          return "";
+        },
+      );
+      check(!rest.trim(), "Unsupported CSS selector or rule");
+      warnings.add("Stylesheet rules may override presentation attributes");
     }
     if (tag === "path") {
       const p = svgpath(el.getAttribute("d") || "");
@@ -108,11 +154,12 @@ export function parse(source) {
         "Server previews use Inter. Outline text for exact typography",
       );
     if (el.hasAttribute("transform"))
-      warnings.add("Check transformed geometry before cutting");
+      warnings.add("Measurements use local coordinates before transforms");
     for (let c = el.firstChild; c; c = c.nextSibling)
       if (c.nodeType === 1) visit(c, depth + 1);
   }
   visit(root, 0);
+  checkReferences(root, ids, warnings);
   const box = root
     .getAttribute("viewBox")
     ?.trim()
@@ -196,7 +243,12 @@ export function select(model, selector = "*") {
 }
 function inDefs(el) {
   for (let n = el; n?.tagName; n = n.parentNode)
-    if (["defs", "clipPath"].includes(n.tagName)) return true;
+    if (
+      ["defs", "clipPath", "mask", "pattern", "symbol", "marker"].includes(
+        n.tagName,
+      )
+    )
+      return true;
   return false;
 }
 export function untransformed(el) {
@@ -272,10 +324,38 @@ export function sortCircles(model, op) {
   };
 }
 export function edit(model, op) {
+  if (op.action === "recolor") return paints(model, op);
   const selected = select(model, op.selector);
   check(selected.length, "No match for " + op.selector);
   for (const el of selected) {
     switch (op.action) {
+      case "transform": {
+        const old = el.getAttribute("transform") || "";
+        el.setAttribute(
+          "transform",
+          (op.prepend ? [op.value, old] : [old, op.value]).join(" ").trim(),
+        );
+        break;
+      }
+      case "bake": {
+        check(
+          el.tagName === "path",
+          "Convert shapes to paths before baking path transforms",
+        );
+        const value = el.getAttribute("transform");
+        check(
+          value &&
+            /^(?:\s*(?:matrix|translate|rotate|scale|skew[XY])\s*\([\d.,+ eE-]+\)\s*)+$/.test(
+              value,
+            ),
+          "Expected a path with an SVG transform",
+        );
+        const p = svgpath(el.getAttribute("d")).transform(value);
+        if (op.precision !== undefined) p.round(op.precision);
+        el.setAttribute("d", p.toString());
+        el.removeAttribute("transform");
+        break;
+      }
       case "set":
         setAttrs(el, op.attributes);
         break;
@@ -309,7 +389,15 @@ export function edit(model, op) {
       }
       case "text":
         check(
-          ["title", "desc", "text", "tspan", "metadata"].includes(el.tagName),
+          [
+            "title",
+            "desc",
+            "text",
+            "textPath",
+            "tspan",
+            "metadata",
+            "style",
+          ].includes(el.tagName),
           "Select a text node",
         );
         el.textContent = op.text;
@@ -317,4 +405,47 @@ export function edit(model, op) {
     }
   }
   return { action: op.action, matches: selected.length };
+}
+
+export function paints(model, op) {
+  const colors = new Map();
+  let matches = 0;
+  const keys = ["fill", "stroke", "color", "stop-color"];
+  const paint = (v) => {
+    const val = v.trim();
+    colors.set(val, (colors.get(val) || 0) + 1);
+    if (op && val.toLowerCase() === op.from.trim().toLowerCase()) {
+      matches++;
+      return op.to;
+    }
+    return v;
+  };
+  for (const el of select(model, op?.selector)) {
+    for (const k of keys)
+      if (el.hasAttribute(k)) {
+        const v = paint(el.getAttribute(k));
+        if (op) el.setAttribute(k, v);
+      }
+    if (el.tagName === "style") {
+      const css = el.textContent.replace(
+        /([;{]\s*(?:fill|stroke|color|stop-color)\s*:\s*)([^;}]+)/gi,
+        (_, prefix, v) => prefix + paint(v),
+      );
+      if (op) el.textContent = css;
+    }
+    if (el.hasAttribute("style")) {
+      const style = el
+        .getAttribute("style")
+        .replace(
+          /(^|;)\s*(fill|stroke|color|stop-color)\s*:\s*([^;]+)/gi,
+          (_, prefix, k, v) => prefix + k + ":" + paint(v),
+        );
+      if (op) el.setAttribute("style", style);
+    }
+  }
+  if (op) {
+    check(matches, "No matching paint");
+    return { matches };
+  }
+  return { colors: [...colors].map(([paint, count]) => ({ paint, count })) };
 }
