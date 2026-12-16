@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SVG MCP · Vector review</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="/mark.svg" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/"
+        ><img src="/mark.svg" width="31" height="31" alt="" />SVG <b>MCP</b></a
+      ><i></i> <span class="sub">Vector review</span>
+      <div class="space"></div>
+      <button id="tools"><span data-icon="code"></span>Tools</button>
+      <button id="connect" class="primary">
+        <span data-icon="plug"></span>Connect agent
+      </button>
+    </header>
+    <main>
+      <section>
+        <div class="bar">
+          <div class="file">
+            <span data-icon="file"></span
+            ><select id="files" aria-label="Artwork"></select
+            ><small id="example">Example</small>
+          </div>
+          <nav>
+            <button data-mode="preview" aria-pressed="true">Preview</button
+            ><button data-mode="compare">Compare</button
+            ><button data-mode="source">Source</button>
+          </nav>
+          <div class="end">
+            <button
+              id="download"
+              title="Download selected file"
+              aria-label="Download selected file"
+            >
+              <span data-icon="download"></span>
+            </button>
+          </div>
+        </div>
+        <div id="stage">
+          <div id="canvas">
+            <div id="paper">
+              <img id="current" alt="Selected artwork" /><img
+                hidden
+                id="previous"
+                alt="Comparison baseline"
+              />
+              <div hidden id="divider"></div>
+              <input
+                hidden
+                id="slide"
+                type="range"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Comparison split"
+              />
+            </div>
+          </div>
+          <pre hidden id="xml"></pre>
+          <div hidden id="baseline">
+            <label
+              >Before
+              <select id="before"></select></label
+            ><button id="savepng">
+              <span data-icon="download"></span> PNG
+            </button>
+          </div>
+          <div id="zoom">
+            <button id="minus" aria-label="Zoom out">−</button
+            ><button id="fit" title="Fit artwork">100%</button
+            ><button id="plus" aria-label="Zoom in">+</button><i></i
+            ><button id="expand" title="Fit artwork" aria-label="Fit artwork">
+              <span data-icon="fit"></span>
+            </button>
+          </div>
+        </div>
+        <footer>
+          <span id="dimensions"></span><i></i><span id="size"></span>
+          <div class="space"></div>
+          <span id="version"></span>
+        </footer>
+      </section>
+      <aside>
+        <div class="row">
+          <h2>Agent activity</h2>
+          <small id="status">Example</small>
+        </div>
+        <div id="timeline"></div>
+        <div class="row">
+          <h2>Revisions</h2>
+          <span id="count"></span>
+        </div>
+        <div id="history"></div>
+        <div class="space"></div>
+        <button hidden id="all">
+          <span data-icon="download"></span>Download all (.zip)
+        </button>
+        <div id="hint">
+          Connect an MCP client to follow your agent’s edits here.
+        </div>
+      </aside>
+    </main>
+    <dialog id="settings">
+      <form method="dialog"><button aria-label="Close">×</button></form>
+      <h1>Connect an agent</h1>
+      <p>
+        Use Streamable HTTP with a bearer token. Each key opens a separate
+        workspace.
+      </p>
+      <label>MCP endpoint</label>
+      <div class="input">
+        <input id="address" readonly /><button id="urlcopy">Copy</button>
+      </div>
+      <label for="key">Workspace key</label>
+      <div class="input">
+        <input
+          type="password"
+          id="key"
+          autocomplete="off"
+          placeholder="Paste a key or create one"
+        /><button id="keycopy">Copy</button>
+      </div>
+      <p id="notice">
+        Your browser remembers the key. Keep a backup. Anyone with it can edit
+        all files in this workspace. Files expire after 30 days without writes.
+      </p>
+      <div class="row">
+        <button id="new">Create new key</button
+        ><button id="open" class="primary">Open workspace</button>
+      </div>
+      <details>
+        <summary>Codex configuration</summary>
+        <p>
+          Set SVG_MCP_KEY in the environment that launches Codex. Add this to
+          ~/.codex/config.toml and restart the client.
+        </p>
+        <pre id="config"></pre>
+      </details>
+    </dialog>
+    <dialog id="catalog">
+      <form method="dialog"><button aria-label="Close">×</button></form>
+      <h1>MCP tools</h1>
+      <p>
+        Use <code>edit</code> or <code>batch_edit</code> for paths, shapes,
+        layers, colors, typography, transforms, boolean operations and cut
+        geometry.
+      </p>
+      <div id="list"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

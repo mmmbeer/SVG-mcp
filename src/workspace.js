@@ -1,0 +1,217 @@
+import { zipSync } from "fflate";
+import { check, parse, serialize, inspect } from "./svg.js";
+import { measure, apply } from "./vector.js";
+import { render, trace } from "./images.js";
+import { tools } from "./schemas.js";
+
+export class Store {
+  constructor(sql) {
+    this.sql = sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS art(name TEXT,revision INTEGER,svg TEXT,note TEXT,created INTEGER,PRIMARY KEY(name,revision));CREATE TABLE IF NOT EXISTS originals(name TEXT PRIMARY KEY,source BLOB);CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,note TEXT,name TEXT,percent INTEGER,created INTEGER)",
+    );
+  }
+  rows(query, ...args) {
+    return this.sql.exec(query, ...args).toArray();
+  }
+  files() {
+    return this.rows(
+      "SELECT name,max(revision) AS revision,created FROM art GROUP BY name ORDER BY created DESC,name",
+    );
+  }
+  state() {
+    return {
+      files: this.files(),
+      events: this.rows("SELECT * FROM log ORDER BY id DESC LIMIT 100"),
+    };
+  }
+  log(note, name = null, percent = null) {
+    this.sql.exec(
+      "INSERT INTO log(note,name,percent,created) VALUES(?,?,?,?)",
+      note,
+      name,
+      percent,
+      Date.now(),
+    );
+    this.sql.exec("DELETE FROM log WHERE id <= (SELECT max(id)-250 FROM log)");
+  }
+  get(name, revision) {
+    const row = this.rows(
+      "SELECT * FROM art WHERE name=? AND (? IS NULL OR revision=?) ORDER BY revision DESC LIMIT 1",
+      name,
+      revision ?? null,
+      revision ?? null,
+    )[0];
+    check(row, "File or revision not found: " + name);
+    return row;
+  }
+  original(name) {
+    return this.rows("SELECT source FROM originals WHERE name=?", name)[0]
+      ?.source;
+  }
+  history(name) {
+    return this.rows(
+      "SELECT revision,created,note FROM art WHERE name=? ORDER BY revision DESC",
+      name,
+    );
+  }
+  current(a) {
+    const row = this.get(a.name);
+    check(
+      row.revision === a.revision,
+      "Stale revision for " + a.name + ". Latest is " + row.revision,
+    );
+    return row;
+  }
+  save(name, revision, svg, note, source) {
+    const m = parse(svg);
+    if (revision === 1) {
+      check(
+        !this.rows("SELECT 1 FROM art WHERE name=?", name).length,
+        "Already exists: " + name,
+      );
+      check(
+        this.rows("SELECT count(DISTINCT name) AS n FROM art")[0].n < 100,
+        "Workspace limit is 100 files",
+      );
+    }
+    const clean = serialize(m.root);
+    check(Buffer.byteLength(clean) <= 800000, "SVG exceeds 800 KB");
+    this.sql.exec(
+      "INSERT INTO art VALUES (?,?,?,?,?)",
+      name,
+      revision,
+      clean,
+      note,
+      Date.now(),
+    );
+    if (source)
+      this.sql.exec("INSERT INTO originals VALUES (?,?)", name, source);
+    this.log(note, name);
+    return { name, revision, warnings: m.warnings };
+  }
+  zip(names) {
+    const files = {};
+    for (const n of names) files[n] = Buffer.from(this.get(n).svg);
+    return zipSync(files, { level: 4 });
+  }
+  execute(tool, input, link) {
+    check(Object.hasOwn(tools, tool), "Unknown tool");
+    const a = tools[tool].schema.parse(input);
+    const { name, revision, note } = a;
+    switch (tool) {
+      case "workspace":
+        return this.state();
+      case "review_link":
+        return {
+          url: link,
+          scope: "Read all workspace files, revisions, originals and progress",
+        };
+      case "progress":
+        this.log(note, name, a.percent);
+        return { posted: true };
+      case "create": {
+        const w = a.width ?? 800,
+          h = a.height ?? 600;
+        return this.save(
+          name,
+          1,
+          a.svg ??
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' +
+              w +
+              " " +
+              h +
+              '" width="' +
+              w +
+              '" height="' +
+              h +
+              '"/>',
+          note || "Created document",
+        );
+      }
+      case "import_batch":
+        return {
+          files: a.files.map((f) =>
+            this.save(f.name, 1, f.svg, "Imported SVG"),
+          ),
+        };
+      case "trace": {
+        const { svg, source, paths } = trace(a);
+        return {
+          ...this.save(name, 1, svg, "Traced " + paths + " paths", source),
+          paths,
+        };
+      }
+      case "validate":
+        return inspect(a.svg, 0, 0);
+      case "read_svg":
+        return this.get(name, revision);
+      case "inspect":
+        return inspect(this.get(name, revision).svg, a.offset, a.limit);
+      case "measure":
+        return measure(this.get(name, revision).svg, a.selector, a.offset);
+      case "history":
+        return { revisions: this.history(name) };
+      case "restore":
+        this.current(a);
+        return this.save(
+          name,
+          revision + 1,
+          this.get(name, a.from).svg,
+          "Restored revision " + a.from,
+        );
+      case "replace_svg":
+        this.current(a);
+        return this.save(name, revision + 1, a.svg, note || "Updated artwork");
+      case "edit":
+      case "batch_edit": {
+        const files = a.files || [a];
+        check(
+          new Set(files.map((f) => f.name)).size === files.length,
+          "Duplicate target",
+        );
+        const rows = files.map((f) => {
+          const row = this.current(f);
+          const { svg, results } = apply(row.svg, a.operations);
+          const changed = row.svg !== svg;
+          const result =
+            a.dryRun || !changed
+              ? { name: f.name, revision: f.revision }
+              : this.save(
+                  f.name,
+                  f.revision + 1,
+                  svg,
+                  note ||
+                    a.operations
+                      .map((o) => o.action)
+                      .join(", ")
+                      .slice(0, 300),
+                );
+          return { ...result, changed, results };
+        });
+        return { dryRun: a.dryRun, files: rows };
+      }
+      case "render":
+        return render(this.get(name, revision), a);
+      case "compare": {
+        const row = this.get(name, revision);
+        const source =
+          a.source ??
+          (!a.beforeName &&
+            !a.beforeRevision &&
+            row.revision === 1 &&
+            !!this.original(name));
+        const base = source
+          ? { sourceOnly: true, source: this.original(name) }
+          : this.get(
+              a.beforeName || name,
+              a.beforeRevision ?? (a.beforeName ? undefined : row.revision - 1),
+            );
+        check(!source || base.source, "Missing source image");
+        return render(row, a, base);
+      }
+      case "export_batch":
+        return { base64: Buffer.from(this.zip(a.names)).toString("base64") };
+    }
+  }
+}

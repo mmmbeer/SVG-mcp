@@ -1,0 +1,32 @@
+{
+  "name": "svg-mcp",
+  "version": "1.0.0",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "smoke": "node scripts/smoke.js"
+  },
+  "type": "module",
+  "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "@xmldom/xmldom": "^0.9.12",
+    "fast-png": "^8.0.0",
+    "fflate": "^0.8.4",
+    "imagetracerjs": "^1.2.6",
+    "jpeg-js": "^0.4.4",
+    "paper": "^0.17.0",
+    "svg-path-properties": "^2.2.0",
+    "svgpath": "^2.7.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "wrangler": "^4.175.0"
+  }
+}
