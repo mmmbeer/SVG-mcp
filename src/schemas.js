@@ -241,7 +241,70 @@ const illustrationOps = {
     { selector: sel.optional(), minArea: num.nonnegative().optional() },
   ],
 };
-const features = { ...geometryOps, ...illustrationOps };
+const tolerance = pos.min(0.00001).max(10000),
+  selectSome = { selector: sel.optional() },
+  shapeOptions = { ...selectSome, tolerance: tolerance.optional() },
+  artifacts = {
+    ...selectSome,
+    minArea: num.nonnegative().optional(),
+    maxGap: num.nonnegative().optional(),
+  };
+const studioOps = {
+  map_palette: [
+    "Map hex and rgb paints to a required palette by OKLab distance. Protect exact colors or weight lightness.",
+    {
+      ...selectSome,
+      palette: z.array(color).min(1).max(256),
+      protect: z.array(color).max(256).optional(),
+      lightnessWeight: pos.max(20).optional(),
+    },
+  ],
+  set_font: [
+    "Assign a managed font and optional fontSize to plain text.",
+    {
+      ...selectSome,
+      family: z.enum(["Inter", "Lora", "Roboto Mono"]).optional(),
+      weight: z
+        .number()
+        .int()
+        .refine((v) => v === 400 || v === 700)
+        .optional()
+        .describe("400 or 700"),
+      italic: bool,
+      fontSize: pos.optional(),
+    },
+  ],
+  outline_text: [
+    "Convert plain text to glyph paths using server fonts. Verify glyph coverage.",
+    selectSome,
+  ],
+  reconstruct_shapes: [
+    "Replace matching closed contours with rectangles, circles or ellipses. Local tolerance defaults to 0.15.",
+    shapeOptions,
+  ],
+  expand_stroke: [
+    "Convert solid strokes to filled contours in local coordinates. Resolve dash patterns first.",
+    shapeOptions,
+  ],
+  expand_appearance: [
+    "Expand basic vector primitives and solid strokes into filled paths. Does not flatten masks or effects.",
+    shapeOptions,
+  ],
+  optimize_to_tolerance: [
+    "Simplify paths with a two-way error bound in user units. Retain curves that fail verification.",
+    { ...selectSome, tolerance },
+  ],
+  repair_artifacts: [
+    "Opt in to each repair. Use closeGaps only on artwork without intentional nicks. Local units.",
+    {
+      ...artifacts,
+      removeDuplicates: bool,
+      removeSpecks: bool,
+      closeGaps: bool,
+    },
+  ],
+};
+const features = { ...geometryOps, ...illustrationOps, ...studioOps };
 
 const actions = z.discriminatedUnion("action", [
   ...Object.entries(features).map(([action, [, fields]]) =>
@@ -340,6 +403,8 @@ function operationDescriptor() {
     Object.assign(properties, fields);
     for (const value of fields.mode?.enum ?? []) modes.add(value);
   }
+  properties.palette.maxItems = 256;
+  properties.tolerance = { type: "number", exclusiveMinimum: 0 };
   properties.action = { type: "string", enum: names };
   properties.units = {
     type: "string",
@@ -452,7 +517,7 @@ add(
   {
     name,
     base64: str.max(1700000),
-    size: rev.min(16).max(768).optional(),
+    size: rev.min(16).max(4096).optional(),
     colors: rev.min(2).max(16).optional(),
     threshold: ix.max(255).optional(),
     invert: bool,
@@ -586,7 +651,10 @@ for (const [action, [desc, fields]] of Object.entries(features)) {
   add(
     action,
     desc +
-      " Preview by default. Set dryRun false to commit. Physical units default to inches.",
+      " Preview by default. Set dryRun false to commit." +
+      (Object.hasOwn(studioOps, action)
+        ? ""
+        : " Physical units default to inches."),
     {
       ...current,
       action: z.literal(action).optional(),
@@ -605,9 +673,32 @@ add(
 );
 tools.transaction.image = true;
 
+const processing = {
+  preprocess: z
+    .enum(["none", "auto", "contrast", "denoise", "sharpen"])
+    .optional(),
+  foregroundSeeds: z.array(point).min(1).max(64).optional(),
+  backgroundSeeds: z.array(point).max(64).optional(),
+  maskBase64: str
+    .max(2000000)
+    .optional()
+    .describe("Optional full-resolution white-on-black subject mask PNG"),
+};
+const inkSettings = {
+  strokeWidth: pos
+    .optional()
+    .describe("Output stroke width in original pixels"),
+  threshold: ix.max(255).optional(),
+  invert: bool,
+};
+const engine = {
+  engine: z.enum(["color", "outline", "centerline"]).optional(),
+  ...inkSettings,
+};
 const selection = {
+  ...processing,
   base64: str.max(1700000).describe("Reference PNG or JPEG"),
-  size: rev.min(16).max(768).optional(),
+  size: rev.min(16).max(4096).optional(),
   region: z
     .array(num)
     .length(4)
@@ -633,6 +724,7 @@ for (const action of ["trace_subject", "trace_region"]) {
     "Trace a reference image with adjustable color segmentation, optional fixed hex palette and alpha levels. Defaults to a private preview. Set dryRun false to create a file.",
     {
       ...selection,
+      ...engine,
       name,
       colors: rev.max(32).optional(),
       palette: palette.optional(),
@@ -663,7 +755,11 @@ add(
       "symbol",
       "layers_zip",
     ]),
-    size: preview.size,
+    size: rev
+      .min(32)
+      .max(8192)
+      .optional()
+      .describe("Longest edge. PNG up to 8192, other formats up to 1280."),
     quality: ix.max(100).optional(),
     selector: sel.optional(),
     units: z.enum(["in", "mm", "cm"]).default("mm"),
@@ -674,3 +770,111 @@ add(
   true,
 );
 tools.export_artwork.image = true;
+
+add(
+  "render_high_resolution",
+  "Render PNG to 8192 pixels on the longest side. Supply optional tile [x,y,width,height] in output pixels for large files.",
+  {
+    ...target,
+    size: rev.min(32).max(8192),
+    crop: preview.crop,
+    tile: z.array(ix).length(4).optional(),
+  },
+  true,
+);
+add(
+  "list_fonts",
+  "List managed fonts and audit text for missing faces in an optional file.",
+  { name: name.optional(), revision: rev.optional() },
+  true,
+);
+add(
+  "preprocess_image",
+  "Crop at source resolution then adjust contrast, denoise or sharpen. Returns the processed PNG and statistics.",
+  { ...selection, preprocess: processing.preprocess.default("auto") },
+  true,
+);
+add(
+  "segment_subject",
+  "Isolate a subject using competing foreground and background seeds or a local segmentation mask. Use original pixel coordinates.",
+  selection,
+  true,
+);
+add(
+  "reconstruct_gradient",
+  "Fit linear or radial stops to a raster sample. Pass the resulting operation to transaction with selector and id.",
+  {
+    base64: selection.base64,
+    region: selection.region,
+    mode: z.enum(["linear", "radial"]).optional(),
+    center: z.array(amount).length(2).optional(),
+    maxStops: rev.min(2).max(32).optional(),
+  },
+  true,
+);
+for (const action of ["trace_adaptive", "trace_centerline", "trace_outline"]) {
+  add(
+    action,
+    "Trace cropped original pixels with adaptive preprocessing. Outline and centerline use thresholded ink. Set dryRun false to save.",
+    {
+      ...selection,
+      ...(action === "trace_adaptive"
+        ? {
+            ...engine,
+            colors: rev.max(32).optional(),
+            palette: palette.optional(),
+            minDetail: ix.max(200).optional(),
+            tolerance: pos.optional(),
+          }
+        : inkSettings),
+      name,
+      dryRun: ops.dryRun,
+      note: note.optional(),
+    },
+  );
+}
+add(
+  "detect_primitives",
+  "Find paths matching basic shapes in local coordinates.",
+  { ...target, ...shapeOptions },
+  true,
+);
+add(
+  "detect_artifacts",
+  "Find duplicate shapes, specks and nearly closed paths. Openings may be intentional.",
+  { ...target, ...artifacts },
+  true,
+);
+const quality = {
+  ...target,
+  size: preview.size,
+  threshold: ix.max(255).optional(),
+  maxPercentChanged: num.min(0).max(100).optional(),
+  minSSIM: amount.optional(),
+};
+add(
+  "evaluate_trace",
+  "Compare against original raster. Returns diff, block SSIM, edge F1, premultiplied RMSE and alpha error. Region uses original pixels.",
+  { ...quality, region: selection.region },
+  true,
+);
+add(
+  "validate_rendering",
+  "Compare resvg to a PNG from another renderer at the same dimensions. Use the reviewer to capture a browser proof.",
+  {
+    ...quality,
+    referenceBase64: str.max(4100000),
+    renderer: str.min(1).max(80),
+  },
+  true,
+);
+for (const key of [
+  "render_high_resolution",
+  "list_fonts",
+  "trace_adaptive",
+  "trace_centerline",
+  "trace_outline",
+  "evaluate_trace",
+  "validate_rendering",
+])
+  tools[key].image = true;

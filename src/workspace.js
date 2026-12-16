@@ -1,3 +1,9 @@
+import { finish } from "./finish.js";
+import { listFonts } from "./fonts.js";
+import { reconstruct } from "./paints.js";
+import { evaluate } from "./quality.js";
+import { proof } from "./proof.js";
+import { region } from "./images.js";
 import { exportArtwork } from "./export.js";
 import { precision } from "./precision.js";
 import {
@@ -264,31 +270,88 @@ export class Store {
             this.save(f.name, 1, f.svg, "Imported SVG"),
           ),
         };
+      case "render_high_resolution":
+        return proof(this.get(name, revision), a);
+      case "list_fonts":
+        return listFonts(name ? parse(this.get(name, revision).svg) : null);
+      case "evaluate_trace":
+      case "validate_rendering":
+        return evaluate(this, a, tool === "validate_rendering");
+      case "reconstruct_gradient": {
+        const { rmse, ...gradient } = reconstruct(
+          region({ ...a, mode: "all", size: 512 }).img,
+          a,
+        );
+        return { rmse, operation: { action: "edit_gradient", ...gradient } };
+      }
+      case "detect_artifacts":
+      case "detect_primitives":
+        return finish(parse(this.get(name, revision).svg), {
+          ...a,
+          action: tool,
+        });
+      case "segment_subject":
+        check(
+          a.foregroundSeeds || a.maskBase64,
+          "Provide foregroundSeeds or a mask",
+        );
+        return segment({ ...a, size: a.size ?? 1024 });
+      case "preprocess_image":
       case "segment_image":
         return segment(a);
+      case "trace_adaptive":
+      case "trace_centerline":
+      case "trace_outline":
       case "trace_region":
       case "trace_subject": {
         check(
           tool !== "trace_region" || a.region || a.seed,
           "Choose a region or seed",
         );
-        const { svg, source, paths } = trace({
+        const custom = [
+          "trace_adaptive",
+          "trace_centerline",
+          "trace_outline",
+        ].includes(tool);
+        const { svg, source, paths, report } = trace({
           ...a,
           advanced: true,
+          engine:
+            tool === "trace_centerline"
+              ? "centerline"
+              : tool === "trace_outline"
+                ? "outline"
+                : a.engine,
+          preprocess: a.preprocess ?? (custom ? "auto" : "none"),
+          size:
+            a.size ??
+            (custom && !a.region
+              ? tool === "trace_outline"
+                ? 4096
+                : Math.min(
+                    960,
+                    Math.floor(
+                      Math.sqrt(
+                        10000000 / (a.palette?.length ?? a.colors ?? 6),
+                      ),
+                    ),
+                  )
+              : undefined),
           mode:
             a.mode ??
             (a.seed
               ? "connected"
-              : tool === "trace_subject"
+              : tool === "trace_subject" && !a.foregroundSeeds && !a.maskBase64
                 ? "foreground"
                 : "all"),
         });
-        const image = render({ svg }, a);
+        const image = render({ svg }, { size: Math.min(1280, a.size ?? 768) });
         return {
           ...(a.dryRun
             ? { dryRun: true }
             : this.save(name, 1, svg, note ?? "Traced selection", source)),
           ...image,
+          report,
           paths,
         };
       }

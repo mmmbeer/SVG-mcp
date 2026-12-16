@@ -1,3 +1,4 @@
+import { fidelity } from "./fidelity.js";
 import { reviewRows, target, label, prior, asset } from "./review.js";
 import { checkTools } from "./check-tools.js";
 const $ = (id) => document.getElementById(id);
@@ -142,6 +143,7 @@ async function display() {
   const item = items.find((i) => i.revision === version);
   if (!item) return;
   const change = ++choice;
+  $("proof").hidden = sample || version <= 0;
   if (
     (mode === "compare" && items.length < 2) ||
     (mode === "source" && version === 0)
@@ -670,3 +672,65 @@ if (/^view_[a-f0-9]{64}$/.test(review)) {
     }
   };
 }
+
+$("proof").onclick = async () => {
+  const id = choice,
+    item = items.find((i) => i.revision === version);
+  if (sample || version <= 0 || !item?.svg) return;
+  const button = $("proof");
+  button.disabled = true;
+  try {
+    const res = await api(
+      "proof?" + new URLSearchParams({ name: active, revision: version }),
+    );
+    const proof = await createImageBitmap(await res.blob());
+    const canvas = $("proofDiff"),
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const { width, height } = proof;
+    canvas.width = width;
+    canvas.height = height;
+    ctx.drawImage(proof, 0, 0);
+    proof.close();
+    const server = ctx.getImageData(0, 0, width, height);
+    const doc = new DOMParser().parseFromString(item.svg, "image/svg+xml");
+    const root = doc.documentElement;
+    if (!root.hasAttribute("viewBox"))
+      root.setAttribute(
+        "viewBox",
+        "0 0 " + $("current").naturalWidth + " " + $("current").naturalHeight,
+      );
+    root.setAttribute("width", width);
+    root.setAttribute("height", height);
+    const img = new Image();
+    img.src = URL.createObjectURL(
+      new Blob([new XMLSerializer().serializeToString(root)], {
+        type: "image/svg+xml",
+      }),
+    );
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(img.src);
+    }
+    if (id !== choice) return;
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const client = ctx.getImageData(0, 0, width, height);
+    const result = fidelity(client, server);
+    client.data.set(result.diff);
+    ctx.putImageData(client, 0, 0);
+    $("proofStats").textContent =
+      active +
+      " · v" +
+      version +
+      " · " +
+      result.percentChanged.toFixed(2) +
+      "% of pixels differ · SSIM " +
+      result.ssim.toFixed(4);
+    $("proofDialog").showModal();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+  }
+};

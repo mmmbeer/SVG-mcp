@@ -12,7 +12,32 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import wasm from "@resvg/resvg-wasm/index_bg.wasm";
 import font from "@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf";
-import { setup } from "./images.js";
+import bold from "@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf";
+import italic from "@expo-google-fonts/inter/400Regular_Italic/Inter_400Regular_Italic.ttf";
+import boldItalic from "@expo-google-fonts/inter/700Bold_Italic/Inter_700Bold_Italic.ttf";
+import Lora400Regular from "@expo-google-fonts/lora/400Regular/Lora_400Regular.ttf";
+import Lora700Bold from "@expo-google-fonts/lora/700Bold/Lora_700Bold.ttf";
+import Lora400Regular_Italic from "@expo-google-fonts/lora/400Regular_Italic/Lora_400Regular_Italic.ttf";
+import Lora700Bold_Italic from "@expo-google-fonts/lora/700Bold_Italic/Lora_700Bold_Italic.ttf";
+import RobotoMono400Regular from "@expo-google-fonts/roboto-mono/400Regular/RobotoMono_400Regular.ttf";
+import RobotoMono700Bold from "@expo-google-fonts/roboto-mono/700Bold/RobotoMono_700Bold.ttf";
+import RobotoMono400Regular_Italic from "@expo-google-fonts/roboto-mono/400Regular_Italic/RobotoMono_400Regular_Italic.ttf";
+import RobotoMono700Bold_Italic from "@expo-google-fonts/roboto-mono/700Bold_Italic/RobotoMono_700Bold_Italic.ttf";
+const faces = [
+  font,
+  bold,
+  italic,
+  boldItalic,
+  Lora400Regular,
+  Lora700Bold,
+  Lora400Regular_Italic,
+  Lora700Bold_Italic,
+  RobotoMono400Regular,
+  RobotoMono700Bold,
+  RobotoMono400Regular_Italic,
+  RobotoMono700Bold_Italic,
+];
+import { setup, render } from "./images.js";
 import { Store } from "./workspace.js";
 import { tools } from "./schemas.js";
 import {
@@ -112,9 +137,11 @@ export class Workspace extends DurableObject {
       }
       if (
         tools[tool].image ||
-        ["render", "compare", "preview_edit"].includes(tool)
+        ["render", "compare", "preview_edit", "edit", "batch_edit"].includes(
+          tool,
+        )
       )
-        await setup(wasm, font);
+        await setup(wasm, ...faces);
       if (tool === "export_artwork" && args.format === "webp") {
         const module = await (webpModule ??= initEmscriptenModule(
           webpFactory,
@@ -168,6 +195,15 @@ export class Workspace extends DurableObject {
           drafts: s.drafts(name),
           source: !!s.original(name),
         });
+      if (p === "/api/proof") {
+        await setup(wasm, ...faces);
+        const item = s.get(name, rev);
+        return binary(
+          render(item, { size: 768 }).png,
+          "image/png",
+          "proof.png",
+        );
+      }
       if (p === "/api/svg")
         return binary(s.get(name, rev).svg, "image/svg+xml", name);
       if (p === "/api/original") {
@@ -211,7 +247,7 @@ async function mcpRequest(req, env, auth) {
   if (Array.isArray(data)) return failure("Use one MCP message per request");
   const bearer = auth.kind === "svg";
   const server = new Server(
-    { name: "svg-mcp", version: "2.0.0" },
+    { name: "svg-mcp", version: "2.1.0" },
     {
       capabilities: { tools: {} },
       instructions: instructions(bearer),

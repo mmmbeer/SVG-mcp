@@ -1,3 +1,5 @@
+export { hex } from "./paints.js";
+import { matchPalette, hex } from "./paints.js";
 import paper from "paper/dist/paper-core.js";
 import { check, select, setAttrs, geometry, serialize } from "./svg.js";
 import { asPath } from "./paths.js";
@@ -155,11 +157,6 @@ export function rgb(v) {
   if (/^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$/i.test(v))
     return v.match(/\d+/g).map(Number);
 }
-export const hex = (a) =>
-  "#" +
-  a
-    .map((v) => Math.min(255, Math.round(v)).toString(16).padStart(2, "0"))
-    .join("");
 export function nearest(data, i, colors) {
   let best = Infinity,
     j = 0;
@@ -227,9 +224,12 @@ function quantize(m, o) {
   }
   check(entries.size, "No matching hex or rgb paints");
   const pal = o.palette?.map(rgb) ?? reduceColors(entries, o.colors ?? 6);
+  const match = matchPalette(pal, o.lightnessWeight);
+  const protectedColors = new Set(o.protect?.map((x) => x.toLowerCase()));
   function map(s) {
     const c = rgb(s.trim());
-    return c ? hex(pal[nearest(c, 0, pal)]) : s;
+    if (!c || protectedColors.has(hex(c))) return s;
+    return hex(o.action === "map_palette" ? match(c) : pal[nearest(c, 0, pal)]);
   }
   for (const [e, k, v] of changes)
     e.setAttribute(
@@ -294,7 +294,8 @@ export function illustration(m, o) {
   if (o.action === "manage_layers") return layers(m, o);
   if (o.action === "edit_gradient") return gradient(m, o);
   if (o.action === "create_mask") return mask(m, o);
-  if (o.action === "quantize_palette") return quantize(m, o);
+  if (o.action === "quantize_palette" || o.action === "map_palette")
+    return quantize(m, o);
   const els = select(m, o.selector);
   check(els.length, "Empty selection");
   if (o.action === "manage_transparency") {

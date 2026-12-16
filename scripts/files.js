@@ -1,6 +1,8 @@
 // Move files between a local checkout and the remote workspace without sending
 // encoded image payloads through the model's context window.
 import { readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { basename } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -49,6 +51,35 @@ try {
         }),
       );
       break;
+    case "subject": {
+      const input = await readFile(args[0]);
+      if (input.length > 1200000) throw Error("Use an input under 1.2 MB");
+      if (!process.env.U2NETP_PATH)
+        throw Error("Set U2NETP_PATH to a local copy of u2netp.onnx");
+      const local = spawnSync(
+        process.env.PYTHON || "python3",
+        [
+          fileURLToPath(new URL("./subject.py", import.meta.url)),
+          process.env.U2NETP_PATH,
+        ],
+        { input, timeout: 90000, maxBuffer: 5000000 },
+      );
+      if (local.status !== 0)
+        throw local.error ?? Error(local.stderr.toString());
+      const maskBase64 = local.stdout.toString("base64");
+      if (maskBase64.length > 2000000)
+        throw Error("Resize the source to reduce the mask size");
+      const { image, ...report } = await run("trace_subject", {
+        size: 512,
+        ...JSON.parse(args[3] || "{}"),
+        name: args[1],
+        base64: input.toString("base64"),
+        maskBase64,
+      });
+      await save(args[2], Buffer.from(image, "base64"));
+      console.log(report);
+      break;
+    }
     case "trace":
       console.log(
         await run("trace", {
@@ -61,6 +92,7 @@ try {
     case "get":
       await save(args[1], (await run("read_svg", { name: args[0] })).svg);
       break;
+    case "render_high_resolution":
     case "render":
     case "compare": {
       const { image, ...stats } = await run(cmd, {
@@ -90,7 +122,7 @@ try {
     }
     default:
       throw Error(
-        "Use list, import, trace, render, compare, get, or zip. See README for examples.",
+        "Use list, import, trace, subject, render, render_high_resolution, compare, get, or zip. See README for examples.",
       );
   }
 } finally {
