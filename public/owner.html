@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Fairway SVG · Owner</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f8f6;
+      color: #172f2a;
+      font:
+        16px/1.5 system-ui,
+        sans-serif;
+    }
+    header,
+    main {
+      width: min(92%, 900px);
+      margin: auto;
+    }
+    header {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      padding: 26px 0;
+      border-bottom: 1px solid #d9e2dd;
+    }
+    header a:last-child {
+      margin-left: auto;
+    }
+    a {
+      color: #126550;
+    }
+    main {
+      padding: 32px 0;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0 0 16px;
+    }
+    h1 {
+      font-size: clamp(26px, 5vw, 36px);
+      letter-spacing: -1px;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    button {
+      font: inherit;
+      background: #14654e;
+      border: 0;
+      color: white;
+      padding: 10px 17px;
+      border-radius: 7px;
+      margin: 4px 6px 4px 0;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.55;
+    }
+    button.secondary {
+      background: #e5eee9;
+      color: #154f40;
+    }
+    button.danger {
+      background: #94332a;
+    }
+    article,
+    section {
+      background: white;
+      border: 1px solid #d9e2dd;
+      border-radius: 12px;
+      padding: clamp(16px, 3vw, 28px);
+      margin-bottom: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+      gap: 14px;
+    }
+    .grid strong {
+      display: block;
+      font-size: 26px;
+    }
+    #warning,
+    #message {
+      background: #fff2d7;
+      padding: 12px;
+      border-radius: 8px;
+      color: #7c4009;
+      overflow-wrap: anywhere;
+    }
+    p:empty {
+      display: none;
+    }
+    code {
+      display: block;
+      overflow-wrap: anywhere;
+      user-select: all;
+      background: #edf3ee;
+      padding: 10px;
+    }
+    small {
+      color: #4d635d;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    td,
+    th {
+      border-bottom: 1px solid #dae6de;
+      text-align: left;
+      padding: 9px 4px;
+      overflow-wrap: anywhere;
+    }
+    td:last-child,
+    th:last-child {
+      text-align: right;
+    }
+  </style>
+  <header>
+    <img src="/mark.svg" width="32" alt="" /><strong>Fairway SVG</strong
+    ><a href="/">Reviewer</a>
+  </header>
+  <main>
+    <p role="alert" id="message"></p>
+    <section hidden id="signin">
+      <h1 id="title">Owner sign-in</h1>
+      <p id="note"></p>
+      <code hidden id="fingerprint"></code
+      ><button hidden id="login">Use passkey</button>
+    </section>
+    <section hidden id="consent">
+      <h1>Connect ChatGPT?</h1>
+      <p>
+        ChatGPT will be able to create, edit, trace and export your Fairway SVG
+        projects using your processing budget. Existing projects still need
+        their workspace key or your approval in a paired browser.
+      </p>
+      <p>
+        Approve only if you just started this connection in your own ChatGPT
+        account.
+      </p>
+      <button id="allow">Allow ChatGPT</button><a href="/admin">Cancel</a>
+    </section>
+    <div hidden id="dashboard">
+      <h1>Service activity</h1>
+      <p id="warning"></p>
+      <div class="grid">
+        <article>
+          Credits today<strong id="credits"></strong><small id="limit"></small>
+        </article>
+        <article>
+          Requests admitted<strong id="count"></strong
+          ><small>Tools and reviewer API today</small>
+        </article>
+        <article>
+          Monthly estimate<strong id="cost"></strong><small id="cap"></small>
+        </article>
+      </div>
+      <section>
+        <h2>Processing</h2>
+        <p id="state"></p>
+        <button id="pause"></button
+        ><button class="secondary" id="refresh">Refresh</button>
+      </section>
+      <div class="grid">
+        <section>
+          <h2>Activity today</h2>
+          <table id="groups"></table>
+        </section>
+        <section>
+          <h2>Rejected today</h2>
+          <table id="denied"></table>
+        </section>
+      </div>
+      <section>
+        <h2>Recently active workspaces</h2>
+        <p>
+          Last 24 hours, most recent first. Times are local. Credits reset at
+          midnight UTC.
+        </p>
+        <table id="work"></table>
+      </section>
+      <section>
+        <h2>Network and budget</h2>
+        <p id="sync"></p>
+        <small
+          >Estimates use a fixed allowance per admitted request and 100 ms per
+          processing credit. They exclude storage, background traffic and
+          account allowances. Check Cloudflare for actual billing. The monthly
+          cutoff applies only to SVG processing.</small
+        >
+      </section>
+      <section>
+        <h2>Account</h2>
+        <button id="logout" class="secondary">Sign out</button
+        ><button id="revoke" class="danger">Revoke all connections</button>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/owner.js"></script>
+</html>

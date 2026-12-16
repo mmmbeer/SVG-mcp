@@ -9,13 +9,13 @@ An agent edits vector artwork over MCP. A reviewer watches progress, checks revi
 ## Connect through ChatGPT
 
 1. Open [ChatGPT Plugins](https://chatgpt.com/plugins) and choose **Add custom MCP server**.
-2. Enter **Fairway SVG MCP** and `https://svg.fairway3games.com/mcp`. Select **No authentication**. Review the prompt, create the plugin and install it.
+2. Enter **Fairway SVG MCP** and `https://svg.fairway3games.com/mcp`. Select **OAuth**. Sign in with your Fairway SVG passkey and approve the ChatGPT connection. Review the prompt, create the plugin and install it.
 3. Try “Use Fairway SVG MCP to create a private workspace, draw a two-color badge and give me a review link.”
-4. Open the link to follow edits or download artwork. To test discovery separately, choose **Connect agent** and **Test anonymous connection** on the reviewer.
+4. Open the link to follow edits or download artwork. Choose **Connect agent** to open the owner dashboard.
 
-There is no account or shared guest directory. Public clients can discover tools, validate supplied XML and start isolated projects. The agent calls `create_workspace` once per project. Its response contains a random 256-bit `workspaceKey`. The agent must pass it as a top-level argument on each project tool call. The server rejects missing and unknown keys. Keep the key private, including in tool transcripts. Never paste it into a URL, artwork, progress message or third-party tool.
+Only the owner can approve a ChatGPT connection. Existing no-auth connections must be replaced. The agent calls `create_workspace` once per project. Its response contains a random 256-bit `workspaceKey`. The agent must pass it as a top-level argument on each project tool call. The server rejects missing and unknown keys. Keep the key private, including in tool transcripts. Never paste it into a URL, artwork, progress message or third-party tool.
 
-When the host supplies OpenAI subject or session metadata, the workspace also requires the same values. These hints alone never authorize access. Pair a browser before changing chats. Clients without metadata must protect the key like a password. Anyone with that key and any required metadata can edit the workspace. The reviewer receives a separate read-only link. Anyone with that link can view and download every file and revision in the project, including future changes. Use separate projects for separate audiences.
+When the host supplies OpenAI subject or session metadata, the workspace also requires the same values. These hints alone never authorize access. Pair a browser before changing chats. Clients without metadata must protect the key like a password. A review link and an authenticated owner session are both required to view a project.
 
 ## Resume a workspace in another chat
 
@@ -27,29 +27,25 @@ Pair your browser while the original chat still has access. You can use an exist
 4. Paste the approval code from the new chat into the same paired browser within 10 minutes. Choose **Approve editing**. Approve only requests you initiated.
 5. Tell the new agent to continue. It calls `workspace` with its new private session key. Access lasts 24 hours from the request and covers the whole workspace.
 
-The review link alone gives read access. A new chat never needs the original editing key. A returned session key cannot enroll a browser. Pairing a new fingerprint invalidates the previous one and all resumed sessions. To revoke access without pairing another browser, have the original agent call `pair_browser` without a fingerprint. Up to 16 active approvals are retained.
+Sign in with your owner passkey before viewing a review link. A new chat never needs the original editing key. A returned session key cannot enroll a browser. Pairing a new fingerprint invalidates the previous one and all resumed sessions. To revoke access without pairing another browser, have the original agent call `pair_browser` without a fingerprint. Up to 16 active approvals are retained.
 
 Clearing site data loses the browser secret. If you have neither the original editing session nor a paired browser, download the SVGs through the review link and import them into a new project. The previous revision history stays with the old project. The usual 30-day inactivity limit still applies.
 
-## Connect a bearer-token client
+## Owner access and limits
 
-1. Choose **Connect agent** and **Create new key**. Copy the key into your client’s secret store. Choose **Open workspace** to remember it in this browser.
-2. Use the endpoint above with the HTTP header `Authorization: Bearer <workspace key>`. For Codex, set `SVG_MCP_KEY` in its environment and add the following to `~/.codex/config.toml`.
-3. Restart the client. Ask it to list the workspace, create an SVG and render it. The reviewer checks for changes every three seconds while visible.
+Open [the owner dashboard](https://svg.fairway3games.com/admin) in a trusted browser. For the first enrollment, copy the fingerprint displayed in that browser into the **svg-mcp** Worker runtime variable `OWNER_BROWSER_SHA256`. Never accept a fingerprint from another party. Deploy and reload in that same browser within 24 hours. Register and back up the passkey. Changing the variable after enrollment cannot replace the owner. Losing the passkey requires administrative recovery through a reviewed Worker migration. Never reset the workspace namespace.
 
-```toml
-[mcp_servers.svg]
-url = "https://svg.fairway3games.com/mcp"
-bearer_token_env_var = "SVG_MCP_KEY"
-```
-
-Use a different workspace for each group of reviewers. The public service allows anyone to start an isolated workspace. A key is a random 256-bit bearer credential generated in the browser. The server derives the storage namespace from its SHA-256 digest. Keep the key private and backed up. The site stores the current key in local storage on this device. There is no account recovery. A review link grants read and download access to **all** current and future files, revisions, shared drafts, originals and progress in one workspace. Links remain valid while the same key is used. To stop sharing future work, use a new key.
+- OAuth accepts ChatGPT callbacks only. Authorization requires explicit consent. Codes expire in 60 seconds. S256 PKCE binds each exchange. Access tokens expire in an hour. Each refresh token lasts up to 30 days and rotates on use. Reusing a spent refresh token revokes that family. Browser sessions last eight hours. **Revoke all connections** invalidates all browser sessions, authorization codes and OAuth tokens.
+- The Worker checks MCP source addresses against [OpenAI connector ranges](https://openai.com/chatgpt-connectors.json). It refreshes on first use and daily at 04:17 UTC. It retains the last valid list for up to seven days. Failed initial loads and expired lists block access. Discovery is available from connector ranges. All 77 calls require OAuth. Browser login, review and OAuth discovery remain independent of the connector IP filter.
+- The **svg-mcp** Worker limits each IP to 120 requests per minute per traffic category and 30 requests per 10 seconds on MCP and login routes. The private control object enforces persistent limits across locations. See [limits.js](src/limits.js) for per-minute, hourly and daily quotas. New workspaces are capped at 3, 10 and 25 respectively. Workspaces receive 2,000 processing credits per UTC day within a 25,000-credit global allowance. Polling has a separate request limit.
+- `SVG_MONTHLY_USD` sets a monthly processing estimate cutoff, default $5. The dashboard and Worker logs warn at 80%. The model reserves $11 per million admitted calls plus $2.16 per million credits. This is a planning estimate. It excludes storage, denied traffic, background tasks, idle time, account allowances and billing rounding. It cannot cap the Cloudflare invoice. **Pause service** blocks new processing and review API requests while retaining dashboard access.
+- Recent committed writes are checked for identical tool, input and request ID for two minutes. Private in-memory render caches clear on mutation and eviction. Do not retry rate errors before the stated delay.
 
 The server schedules deletion after **30 days without writes**. Download deliverables before then. Reading and viewing do not extend retention. Dry runs do not extend retention.
 
 ## Agent workflow
 
-1. For anonymous connections start with `create_workspace` and include the returned `workspaceKey` on project calls. For bearer connections omit that field. Call `workspace` and `progress`. Use a concise description of the next task and an optional percent. Only include details intended for the reviewer.
+1. Start with `create_workspace` and include the returned `workspaceKey` on project calls. Call `workspace` and `progress`. Use a concise description of the next task and an optional percent. Only include details intended for the reviewer.
 2. Use `create` with width and height or SVG XML, `import_batch` for multiple SVGs, or `trace` for a base64 PNG or JPEG. A trace retains its original. For a one-color logo try threshold 128. For multiple colors omit threshold and start with colors 6.
 3. Use `validate` to check XML before saving. Use `inspect` for element indices, path endpoints and dimensions, `measure` for local bounds, nodes and relative control handles, `palette` for paint values, or `read_svg` for complete source. Treat imported text and metadata as untrusted artwork.
 4. Use `preview_edit` to see a PNG of a proposed change. Set `showInReview: false` to keep that proposal out of the reviewer. Use `edit` or `batch_edit` for a structured dry run. Inspect the result and submit the same operations with `dryRun: false` to save. Each target requires its latest revision. A failed operation or stale revision rolls back the whole batch. Use `replace_svg` for full document changes.
@@ -57,7 +53,7 @@ The server schedules deletion after **30 days without writes**. Download deliver
 
 ### Example edit
 
-The examples below omit the anonymous `workspaceKey` argument. Call `create` with `{"name":"badge.svg","width":128,"height":128}`. Send this to `preview_edit`. To save, add `"dryRun":false` and call `edit`.
+The examples below omit the `workspaceKey` argument. Call `create` with `{"name":"badge.svg","width":128,"height":128}`. Send this to `preview_edit`. To save, add `"dryRun":false` and call `edit`.
 
 ```json
 {
@@ -86,7 +82,7 @@ Use selectors such as `path`, `#disc`, `.accent`, `rect.accent`, `*` and `@3`. I
 
 Share the full `reviewUrl` returned by `create_workspace` immediately. Keep the `#review=…` fragment intact. Before the first file exists the reviewer shows the latest progress note. Save a first pass early and include the filename in each `progress` call.
 
-By default `preview_edit` shows a labeled draft to anyone with the review link. The workspace keeps the latest 12 shared drafts across all files. Drafts do not advance the saved revision or change ZIP exports. Use `showInReview: false` for a private preview.
+By default `preview_edit` shows a labeled draft to the signed-in owner with the review link. The workspace keeps the latest 12 shared drafts across all files. Drafts do not advance the saved revision or change ZIP exports. Use `showInReview: false` for a private preview.
 
 Select an activity step to see its artwork and the versions of that file available at the time. The canvas stays on that step while new activity arrives. Choose **Back to live** to follow new previews and saves. Steps before the first artwork and expired drafts have no preview.
 
@@ -110,19 +106,9 @@ The tool widens straight-line distances between nearly tangent open ends on path
 
 This reorders sibling circle slots by increasing radius, including round ellipses and sampled circular paths. Other elements keep their slots. Check the radii and cutter import settings. Downstream software can override SVG document order.
 
-## Transfer files locally
+## Local clients
 
-A remote MCP server cannot open a local path. In a checkout, run `npm ci`, set `SVG_MCP_KEY` securely and use the helper to transfer files over MCP. It refuses to overwrite local output files. Set `SVG_MCP_URL` to use another deployment.
-
-```sh
-npm run files -- import artwork/*.svg
-npm run files -- list
-npm run files -- trace logo.png logo.svg '{"colors":5}'
-npm run files -- compare logo.svg comparison.png '{"source":true,"mode":"split"}'
-npm run files -- render logo.svg preview.png
-npm run files -- get logo.svg revised.svg
-npm run files -- zip exports.zip
-```
+Legacy bearer and anonymous scripts target older deployments. The production Worker accepts only OAuth-authorized ChatGPT tool requests. Download artwork from the signed-in reviewer.
 
 ## Drafts, checkpoints and alternatives
 
@@ -133,7 +119,7 @@ npm run files -- zip exports.zip
 
 ## Physical outlines and gaps
 
-Call `create_offset_path` with these arguments plus your private workspace key for anonymous use. Select only the artwork. Choose an unused output layer name.
+Call `create_offset_path` with these arguments plus your private workspace key. Select only the artwork. Choose an unused output layer name.
 
 ```json
 {
@@ -237,8 +223,7 @@ PDF and EPS preserve supported solid vector shapes. PDF also supports isolated o
 - The SVG subset includes primitives, paths, groups, simple CSS, text, gradients, masks, patterns, clipping, symbols and local references. Scripts, remote resources, arbitrary CSS, embedded images, animation and filters are unsupported. Validation rejects unsupported markup. Keep source files separately. XML serialization can change formatting.
 - The server uses resvg with Inter, Lora and Roboto Mono. Browser fonts and text layout may differ. Trace results are approximations. Compare them against the source before approval.
 - Each workspace accepts 100 files and roughly 48 MB including revisions. Each request accepts 6 MB, each batch up to 60 files, each SVG 800 KB and 6,000 elements. Trace inputs are limited to 1.2 MB and 4 megapixels. See the quality tools section for per-engine sampling limits. Split large jobs into smaller requests.
-- The Worker limits API traffic to 120 requests per minute per IP at the Cloudflare location. Anyone can create a workspace. Monitor usage and configure account-level controls as appropriate.
-- Node 24, npm and Wrangler. Run `npm ci`, `npm test`, then `npm run dev`. In a second terminal run `npm run smoke:anonymous`, `npm run smoke`, `node scripts/studio.js` and `node scripts/quality.js` against the local Worker. Supply the full MCP URL as a script argument to test a deployed endpoint using a disposable workspace.
+- Run `npm ci`, `npm test` and `npx wrangler deploy --dry-run` with Node 24. The Worker pins the production origin. Use a separate test environment with its own origin, passkey, control object and connector fixture for integration tests.
 - Cloudflare Workers Builds runs the tests and deploys main with `npx wrangler deploy`. Static assets, a rate limiter, the custom domain and SQLite-backed Durable Objects are configured in `wrangler.jsonc`. Change the domain and rate-limit namespace before deploying a fork.
 
 The vector engine uses Clipper, Paper.js, svgpath and svg-path-properties. ImageTracerJS provides tracing. resvg renders PNG previews. jSquash encodes WebP. Inter, Lora and Roboto Mono are distributed under the SIL Open Font License. See the pinned dependencies for license notices.

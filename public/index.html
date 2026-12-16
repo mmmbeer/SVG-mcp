@@ -130,7 +130,7 @@
       <h1>Connect an agent</h1>
       <p>
         In ChatGPT, add a custom MCP server. Paste the URL below and select
-        <strong>No authentication</strong>.
+        <strong>OAuth</strong>.
       </p>
       <label for="address">MCP endpoint</label>
       <div class="input">
@@ -141,12 +141,10 @@
         link to follow edits and download files.
       </p>
       <p>
-        Anyone with the link can view the entire workspace. Files expire after
-        30 days without writes.
+        Review links require your owner passkey. Files expire after 30 days
+        without writes.
       </p>
-      <button id="checkConnection" class="primary">
-        Test anonymous connection
-      </button>
+      <button id="checkConnection" class="primary">Open owner dashboard</button>
       <p role="status" id="testResult" hidden></p>
       <details id="pairing" hidden>
         <summary>Resume in another chat</summary>
@@ -174,39 +172,6 @@
           </button>
         </div>
         <p id="pairStatus" role="status"></p>
-      </details>
-      <details>
-        <summary>Other clients and existing bearer keys</summary>
-        <p>
-          For a client that supports bearer tokens, create or reuse a key here.
-          ChatGPT handles its own workspace keys.
-        </p>
-        <label for="key">Workspace key</label>
-        <div class="input">
-          <input
-            type="password"
-            id="key"
-            autocomplete="off"
-            placeholder="Paste a key or create one"
-          /><button id="keycopy">Copy</button>
-        </div>
-        <p id="notice">
-          Your browser remembers the key. Keep a backup. Anyone with it can edit
-          all files in this workspace. Files expire after 30 days without
-          writes.
-        </p>
-        <div class="row">
-          <button id="new">Create new key</button
-          ><button id="open" class="primary">Open workspace</button>
-        </div>
-        <details>
-          <summary>Codex configuration</summary>
-          <p>
-            Set SVG_MCP_KEY in the environment that launches Codex. Add this to
-            ~/.codex/config.toml and restart the client.
-          </p>
-          <pre id="config"></pre>
-        </details>
       </details>
     </dialog>
     <dialog id="catalog">
