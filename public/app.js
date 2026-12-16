@@ -1,3 +1,4 @@
+import { checkTools } from "./check-tools.js";
 const $ = (id) => document.getElementById(id);
 const icons = {
   code: "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
@@ -438,10 +439,11 @@ $("checkConnection").onclick = async () => {
     );
     await send("notifications/initialized", {});
     const { tools } = await send("tools/list", {}, 2);
-    if (!tools.some((t) => t.name === "create_workspace"))
-      throw Error("Workspace creation is unavailable");
+    checkTools(tools);
     status.textContent =
-      "Connected without authentication. " + tools.length + " tools available.";
+      "Connected without authentication. " +
+      tools.length +
+      " tool definitions checked.";
   } catch (e) {
     status.textContent = "Connection failed. " + e.message;
   } finally {

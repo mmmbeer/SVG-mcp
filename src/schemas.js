@@ -18,7 +18,7 @@ const attr = z
   .describe(
     "SVG attributes including transform and style. null removes an attribute",
   );
-const point = z.tuple([num, num]);
+const point = z.array(num).length(2);
 const op = (a, props = {}) =>
   z.strictObject({ action: z.literal(a), selector: sel, ...props });
 const actions = z.discriminatedUnion("action", [
@@ -39,7 +39,7 @@ const actions = z.discriminatedUnion("action", [
   op("ungroup"),
   op("move", { into: sel.optional(), back: bool }),
   op("path", {
-    matrix: z.tuple([num, num, num, num, num, num]).optional(),
+    matrix: z.array(num).length(6).optional(),
     unarc: bool,
     precision: ix.max(10).optional(),
   }),
@@ -86,7 +86,12 @@ const preview = {
   ...target,
   size: rev.min(32).max(1280).optional(),
   crop: z
-    .tuple([num, num, pos, pos])
+    .array(num)
+    .length(4)
+    .refine(
+      (v) => v[2] > 0 && v[3] > 0,
+      "Positive crop width and height required",
+    )
     .optional()
     .describe("viewBox x y width height"),
 };
@@ -96,10 +101,45 @@ const ops = {
   note: note.optional(),
 };
 const list = z.array(name).min(1).max(60);
+// Expose a compact object schema to clients that cannot register discriminated
+// unions. Keep the exact per-action Zod schemas above for every execution.
+function operationDescriptor() {
+  const properties = {},
+    names = [],
+    modes = new Set();
+  for (const variant of actions.options) {
+    const { properties: fields } = z.toJSONSchema(variant, {
+      target: "draft-2020-12",
+    });
+    names.push(fields.action.const);
+    Object.assign(properties, fields);
+    for (const value of fields.mode?.enum ?? []) modes.add(value);
+  }
+  properties.action = { type: "string", enum: names };
+  properties.mode = { type: "string", enum: [...modes] };
+  properties.attributes = {
+    type: "object",
+    properties: {},
+    additionalProperties: true,
+    description:
+      "SVG attribute names mapped to strings, numbers, or null to remove.",
+  };
+  return {
+    type: "object",
+    properties,
+    additionalProperties: false,
+    required: ["action"],
+    description:
+      "Include selector except for recolor, sort_circles and resize_nicks where it is optional. Use only fields for the chosen action. set/duplicate: attributes. append: tag, attributes, optional text. text: text. group: optional attributes. move: into, back. recolor: from, to. transform: value, prepend. bake: precision. path: matrix [a,b,c,d,e,f], unarc, precision. node: index plus point, handles, insert or remove. align: other and horizontal/vertical. boolean: other and mode union/difference/intersection/xor. shape: mode toPath/simplify/smooth/flatten/reverse/open/close and optional tolerance. resize_nicks: fromIn, toIn and optional toleranceIn, unitsPerInch. sort_circles: optional descending.",
+  };
+}
+const operationInput = operationDescriptor();
 export const tools = {};
 function add(name, description, shape, readOnly = false) {
   const schema = z.strictObject(shape);
-  const inputSchema = z.toJSONSchema(schema, { target: "draft-7" });
+  const inputSchema = z.toJSONSchema(schema, { target: "draft-2020-12" });
+  if (inputSchema.properties.operations)
+    inputSchema.properties.operations.items = operationInput;
   delete inputSchema.$schema;
   tools[name] = {
     schema,

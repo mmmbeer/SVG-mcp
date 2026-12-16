@@ -140,7 +140,7 @@ async function mcpRequest(req, env, auth) {
   if (Array.isArray(data)) return failure("Use one MCP message per request");
   const bearer = auth.kind === "svg";
   const server = new Server(
-    { name: "svg-mcp", version: "1.1.0" },
+    { name: "svg-mcp", version: "1.1.1" },
     {
       capabilities: { tools: {} },
       instructions: instructions(bearer),

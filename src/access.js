@@ -17,7 +17,14 @@ const create = {
   },
 };
 function anonymous(t) {
-  const auth = { securitySchemes: noAuth, _meta: { securitySchemes: noAuth } };
+  const auth = {
+    title: t.name
+      .split("_")
+      .map((s) => s[0].toUpperCase() + s.slice(1))
+      .join(" "),
+    securitySchemes: noAuth,
+    _meta: { securitySchemes: noAuth },
+  };
   if (t.name === "create_workspace" || t.name === "validate")
     return { ...t, ...auth };
   const s = t.inputSchema;

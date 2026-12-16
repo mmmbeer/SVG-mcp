@@ -1,3 +1,5 @@
+import Ajv from "ajv/dist/2020.js";
+import { checkTools } from "../public/check-tools.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -19,6 +21,9 @@ async function call(client, name, args = {}, meta, fail = false) {
   return { ...JSON.parse(res.content[0].text), image: res.content[1]?.data };
 }
 const { tools } = await a.listTools();
+checkTools(tools);
+const validator = new Ajv({ strict: true });
+for (const t of tools) validator.compile(t.inputSchema);
 assert(tools.find((t) => t.name === "create_workspace"));
 assert(tools.every((t) => t._meta?.securitySchemes?.[0]?.type === "noauth"));
 console.log("No-auth discovery passed:", tools.length, "tools");
