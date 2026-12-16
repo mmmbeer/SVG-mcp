@@ -5,7 +5,7 @@ test("discovery has no shared project and preserves bearer tool inputs", () => {
   const listed = catalog(false);
   for (const t of listed) {
     assert.equal(t._meta.securitySchemes[0].type, "noauth");
-    if (!["create_workspace", "validate"].includes(t.name))
+    if (!["create_workspace", "resume_workspace", "validate"].includes(t.name))
       assert(t.inputSchema.required.includes("workspaceKey"));
   }
   assert(!JSON.stringify(catalog(true)).includes("workspaceKey"));

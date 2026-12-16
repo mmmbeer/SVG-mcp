@@ -374,6 +374,8 @@ export function edit(model, op) {
         check(el !== model.root, "Cannot duplicate root");
         const n = el.cloneNode(true);
         n.removeAttribute("id");
+        for (const child of Array.from(n.getElementsByTagName("*")))
+          child.removeAttribute("id");
         setAttrs(n, op.attributes);
         el.parentNode.insertBefore(n, el.nextSibling);
         break;

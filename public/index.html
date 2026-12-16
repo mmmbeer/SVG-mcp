@@ -137,6 +137,33 @@
         Test anonymous connection
       </button>
       <p role="status" id="testResult" hidden></p>
+      <details id="pairing" hidden>
+        <summary>Resume in another chat</summary>
+        <p>
+          Once per workspace, give this browser fingerprint to your original
+          agent and ask it to call pair_browser. Pairing replaces any previous
+          browser. Clearing site data removes access.
+        </p>
+        <label for="fingerprint">Browser fingerprint</label>
+        <div class="input">
+          <input readonly id="fingerprint" /><button id="copyFingerprint">
+            Copy
+          </button>
+        </div>
+        <p>
+          Give the new chat this review link and ask it to resume. Paste the
+          approval code from that chat here within 10 minutes. Approve only your
+          own request. It grants 24 hours of editing access to every file in
+          this workspace.
+        </p>
+        <label for="challenge">Approval code</label>
+        <div class="input">
+          <input id="challenge" autocomplete="off" /><button id="approve">
+            Approve editing
+          </button>
+        </div>
+        <p id="pairStatus" role="status"></p>
+      </details>
       <details>
         <summary>Other clients and existing bearer keys</summary>
         <p>

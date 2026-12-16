@@ -275,7 +275,7 @@ function history() {
   $("history").replaceChildren();
   for (const [index, i] of items.slice(0, visibleCount).entries()) {
     const row = make("button", null, "rev"),
-      text = make("div", label(i.revision));
+      text = make("div", i.checkpoint || label(i.revision));
     row.dataset.rev = i.revision;
     text.append(make("span", i.note));
     row.append(
@@ -351,7 +351,7 @@ async function openStep(step) {
 }
 function currentFile() {
   const state = latestState;
-  const name = followFile ?? state.events.find((e) => e.revision)?.name;
+  const name = followFile ?? state.events.find((e) => e.revision != null)?.name;
   return state.files.find((f) => f.name === name) || state.files[0];
 }
 $("resume").onclick = () => {
@@ -412,7 +412,7 @@ async function load(name, demo = false, step = null) {
   active = name;
   sample = demo;
   items = rows;
-  latest = rows.find((r) => r.revision > 0)?.revision;
+  latest = rows.find((r) => r.revision > 0)?.revision ?? 0;
   version = next;
   baseline = prior(items, next);
   zoom = 1;
@@ -625,3 +625,48 @@ $("checkConnection").onclick = async () => {
     $("checkConnection").disabled = false;
   }
 };
+
+if (/^view_[a-f0-9]{64}$/.test(review)) {
+  $("pairing").hidden = false;
+  const hex = (bytes) =>
+    Array.from(new Uint8Array(bytes), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+  const storageKey = "pair-" + review;
+  $("pairing").ontoggle = async () => {
+    if (!$("pairing").open) return;
+    let secret = localStorage.getItem(storageKey);
+    if (!secret) {
+      secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+      localStorage.setItem(storageKey, secret);
+    }
+    $("fingerprint").value = hex(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)),
+    );
+  };
+  $("copyFingerprint").onclick = () =>
+    navigator.clipboard.writeText($("fingerprint").value);
+  $("approve").onclick = async () => {
+    const challenge = $("challenge").value.trim();
+    if (!/^\d{13}-[0-9a-f]{32}$/.test(challenge))
+      return ($("pairStatus").textContent =
+        "Enter a valid code from the new chat.");
+    try {
+      const r = await fetch("/api/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: review,
+          secret: localStorage.getItem(storageKey),
+          challenge,
+        }),
+      });
+      $("pairStatus").textContent = r.ok
+        ? "Approved. Return to the new chat to continue."
+        : (await r.json()).error;
+      if (r.ok) $("challenge").value = "";
+    } catch {
+      $("pairStatus").textContent = "Could not reach the server.";
+    }
+  };
+}

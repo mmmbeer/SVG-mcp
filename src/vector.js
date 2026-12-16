@@ -1,3 +1,6 @@
+import { precision } from "./precision.js";
+import { illustration } from "./illustration.js";
+import { identify, protectLocks } from "./revisions.js";
 import paper from "paper/dist/paper-core.js";
 import svgpath from "svgpath";
 import {
@@ -11,45 +14,7 @@ import {
 } from "./svg.js";
 import { resizeNicks } from "./nicks.js";
 
-function asPath(el) {
-  const get = (k) => {
-    const n = Number(el.getAttribute(k) || 0);
-    check(Number.isFinite(n), "Use unitless geometry");
-    return n;
-  };
-  const pt = (x, y) => new paper.Point(get(x), get(y));
-  switch (el.tagName) {
-    case "path":
-      return paper.PathItem.create(el.getAttribute("d"));
-    case "rect":
-      return new paper.Path.Rectangle(
-        new paper.Rectangle(
-          pt("x", "y"),
-          new paper.Size(get("width"), get("height")),
-        ),
-        new paper.Size(
-          el.hasAttribute("rx") ? get("rx") : get("ry"),
-          el.hasAttribute("ry") ? get("ry") : get("rx"),
-        ),
-      );
-    case "circle":
-      return new paper.Path.Circle(pt("cx", "cy"), get("r"));
-    case "ellipse":
-      return new paper.Path.Ellipse({
-        center: pt("cx", "cy"),
-        radius: [get("rx"), get("ry")],
-      });
-    case "line":
-      return new paper.Path.Line(pt("x1", "y1"), pt("x2", "y2"));
-    case "polyline":
-    case "polygon":
-      return paper.PathItem.create(
-        "M" + el.getAttribute("points") + (el.tagName === "polygon" ? "Z" : ""),
-      );
-    default:
-      throw Error("Select a path or primitive shape");
-  }
-}
+import { asPath } from "./paths.js";
 function unique(m, s) {
   const els = select(m, s);
   check(els.length === 1, "Expected one match for " + s);
@@ -244,11 +209,37 @@ export function apply(svg, ops) {
       case "resize_nicks":
         result = resizeNicks(m, op);
         break;
-      default:
+      case "set":
+      case "append":
+      case "remove":
+      case "transform":
+      case "bake":
+      case "path":
+      case "recolor":
+      case "duplicate":
+      case "text":
         result = edit(m, op);
+        break;
+      case "generate_shading":
+      case "create_mask":
+      case "manage_transparency":
+      case "edit_gradient":
+      case "manage_layers":
+      case "quantize_palette":
+      case "clean_artwork":
+        result = illustration(m, op);
+        break;
+      default:
+        result = precision(m, op);
     }
     results.push(result);
-    svg = serialize(m.root);
+    const after = identify(serialize(m.root));
+    protectLocks(
+      svg,
+      after,
+      op.action === "manage_layers" && op.mode === "unlock",
+    );
+    svg = after;
   }
   parse(svg);
   return { svg, results };

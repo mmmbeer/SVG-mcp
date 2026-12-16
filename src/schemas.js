@@ -21,7 +21,232 @@ const attr = z
 const point = z.array(num).length(2);
 const op = (a, props = {}) =>
   z.strictObject({ action: z.literal(a), selector: sel, ...props });
+const units = z.enum(["in", "mm", "cm", "px", "pt", "user"]).optional(),
+  physicalUnits = z.enum(["in", "mm", "cm", "px", "pt"]).optional(),
+  amount = num.min(0).max(1),
+  color = str.regex(/^#[0-9a-fA-F]{6}$/),
+  id = str.regex(/^[a-zA-Z_][\w.-]{0,79}$/),
+  palette = z.array(color).min(1).max(32);
+const scaled = { selector: sel, units, unitsPerInch: pos.optional() },
+  optionalSelection = { ...scaled, selector: sel.optional() };
+const nick = {
+  width: pos,
+  spacing: pos.optional(),
+  positions: z.array(num.nonnegative()).min(1).max(500).optional(),
+  placement: z.enum(["avoid_corners", "uniform"]).optional(),
+  distribution: z.enum(["maximum_spacing", "nearest_spacing"]).optional(),
+};
+const output = z
+  .strictObject({
+    layer: id.optional(),
+    stroke: str.optional(),
+    strokeWidth: pos.optional(),
+    fill: str.optional(),
+  })
+  .optional();
+const silhouette = {
+  ...optionalSelection,
+  ignoreInteriorHoles: bool,
+  includeStroke: bool,
+  tolerance: pos.optional(),
+  finalHeight: pos.optional(),
+  output,
+};
+const offsetShape = {
+  ...silhouette,
+  boundary: z.enum(["outer_silhouette", "path"]).optional(),
+  offset: num,
+  join: z.enum(["round", "miter", "bevel"]).optional(),
+  miterLimit: pos.min(2).max(100).optional(),
+  includeOffsetInFinalSize: bool,
+  nicks: z.strictObject(nick).optional(),
+};
+const distances = z.array(num.nonnegative()).min(1).max(500);
+const validation = {
+  ...optionalSelection,
+  minClearance: pos.optional(),
+  minFeature: pos.optional(),
+};
+const queries = {
+  measure_geometry: [
+    "Measure perimeter, signed composite area, centroid, bounds and optional nearest boundary distance to other.",
+    { ...optionalSelection, other: sel.optional() },
+  ],
+  sample_path: [
+    "Sample document points, unit tangents and normals by arc distance.",
+    { ...scaled, distances, subpath: ix.optional() },
+  ],
+  detect_intersections: [
+    "Find self intersections, overlaps, crossings and contacts.",
+    validation,
+  ],
+  validate_geometry: [
+    "Check open and duplicate paths, intersections, minimum contour bounds and inter-path clearance.",
+    validation,
+  ],
+};
+const geometryOps = {
+  create_offset_path: [
+    "Offset a silhouette by a signed distance. Positive expands. Optionally fit final height and cut actual nick gaps. Choose a new output layer.",
+    offsetShape,
+  ],
+  offset_path: [
+    "Offset closed outlines with signed distance and configurable joins.",
+    offsetShape,
+  ],
+  extract_silhouette: [
+    "Union visible vector fills and strokes into a new outline. Skips holes by default.",
+    silhouette,
+  ],
+  create_nicks: [
+    "Create a new path layer with physical gaps at arc distances or at a maximum spacing. Use replaceOriginal for a single stroked path.",
+    { ...scaled, ...nick, output, replaceOriginal: bool },
+  ],
+  set_physical_size: [
+    "Fit the viewBox or selection to one physical dimension, preserving proportions.",
+    {
+      selector: sel.optional(),
+      width: pos.optional(),
+      height: pos.optional(),
+      units: physicalUnits,
+    },
+  ],
+  split_path: [
+    "Divide one simple path into subpaths at distances, points or intersections with other.",
+    {
+      ...scaled,
+      distances: distances.optional(),
+      points: z.array(point).min(1).max(200).optional(),
+      other: sel.optional(),
+      tolerance: pos.optional(),
+    },
+  ],
+  join_paths: [
+    "Join nearby open endpoints of sibling paths using first path styling.",
+    { ...scaled, tolerance: pos },
+  ],
+  round_corners: [
+    "Round straight corners by radius. Optional indices are zero based.",
+    {
+      ...scaled,
+      radius: pos,
+      indices: z.array(ix).min(1).max(1000).optional(),
+    },
+  ],
+  distribute_along_path: [
+    "Repeat a source centered at its local origin or text along a path.",
+    {
+      ...scaled,
+      source: sel.optional(),
+      text: str.min(1).max(200).optional(),
+      count: rev.max(500),
+      rotate: bool,
+    },
+  ],
+  nest_artwork: [
+    "Pack selected top-level objects on a sheet in descending-height rows.",
+    {
+      selector: sel,
+      units: physicalUnits,
+      unitsPerInch: pos.optional(),
+      sheetWidth: pos,
+      sheetHeight: pos,
+      gap: num.nonnegative().optional(),
+    },
+  ],
+  fit_curves: [
+    "Fit Bezier curves and check sampled error against tolerance.",
+    { ...scaled, tolerance: pos },
+  ],
+};
+const illustrationOps = {
+  manage_layers: [
+    "Create a named top-level group, rename, reorder, hide, lock or isolate it. Use unlock alone.",
+    {
+      mode: z.enum([
+        "create",
+        "rename",
+        "reorder",
+        "hide",
+        "show",
+        "lock",
+        "unlock",
+        "isolate",
+        "unisolate",
+      ]),
+      selector: sel.optional(),
+      id: id.optional(),
+      label: note.optional(),
+      index: ix.optional(),
+    },
+  ],
+  manage_transparency: [
+    "Set opacity, fillOpacity or strokeOpacity on selection.",
+    {
+      selector: sel,
+      opacity: amount.optional(),
+      fillOpacity: amount.optional(),
+      strokeOpacity: amount.optional(),
+    },
+  ],
+  edit_gradient: [
+    "Create or replace a named gradient and optionally apply it to selected shapes.",
+    {
+      id,
+      selector: sel.optional(),
+      mode: z.enum(["linear", "radial"]),
+      stops: z
+        .array(
+          z.strictObject({ offset: amount, color, opacity: amount.optional() }),
+        )
+        .min(2)
+        .max(64),
+      start: point.optional(),
+      end: point.optional(),
+      center: point.optional(),
+      radius: pos.optional(),
+      paint: z.enum(["fill", "stroke"]).optional(),
+    },
+  ],
+  create_mask: [
+    "Apply a sibling shape as clip, luminance mask or knockout. Source moves to defs.",
+    {
+      selector: sel,
+      source: sel,
+      id,
+      mode: z.enum(["clip", "opacity", "knockout"]),
+    },
+  ],
+  generate_shading: [
+    "Create clipped highlight and shadow bands using supplied paints and user-space displacement.",
+    {
+      selector: sel,
+      shadow: color,
+      highlight: color,
+      dx: num,
+      dy: num,
+      opacity: amount.optional(),
+    },
+  ],
+  quantize_palette: [
+    "Map explicit hex and rgb paints to a fixed palette or color count.",
+    {
+      selector: sel.optional(),
+      palette: palette.optional(),
+      colors: rev.max(32).optional(),
+    },
+  ],
+  clean_artwork: [
+    "Remove duplicate paths, redundant nodes, empty groups and small shapes. minArea is in squared user units.",
+    { selector: sel.optional(), minArea: num.nonnegative().optional() },
+  ],
+};
+const features = { ...geometryOps, ...illustrationOps };
+
 const actions = z.discriminatedUnion("action", [
+  ...Object.entries(features).map(([action, [, fields]]) =>
+    z.strictObject({ action: z.literal(action), ...fields }),
+  ),
   op("set", { attributes: attr }),
   op("recolor", { selector: sel.optional(), from: str.min(1), to: str.min(1) }),
   op("transform", {
@@ -116,6 +341,10 @@ function operationDescriptor() {
     for (const value of fields.mode?.enum ?? []) modes.add(value);
   }
   properties.action = { type: "string", enum: names };
+  properties.units = {
+    type: "string",
+    enum: ["in", "mm", "cm", "pt", "px", "user"],
+  };
   properties.mode = { type: "string", enum: [...modes] };
   properties.attributes = {
     type: "object",
@@ -292,3 +521,156 @@ add(
   target,
   true,
 );
+
+add(
+  "preview_svg",
+  "Render a complete proposed SVG privately. No revision or draft is stored.",
+  { svg: str, size: preview.size, crop: preview.crop },
+  true,
+);
+add(
+  "publish_draft",
+  "Show a complete SVG in live review without saving a revision. Use revision 0 before the first save.",
+  { name, revision: ix, svg: str, note: note.optional(), size: preview.size },
+);
+add(
+  "commit_draft",
+  "Commit an exact reviewed draft if its base is still current.",
+  { name, revision: ix, draft: rev, note: note.optional() },
+);
+add(
+  "checkpoint",
+  "Label a saved revision. Labels are unique within the file.",
+  { ...current, label: note },
+);
+add(
+  "branch",
+  "Fork a revision into an independent file with its own history.",
+  { ...target, as: name },
+);
+add(
+  "diff_elements",
+  "List changed IDs, attributes, parents, paint and path data. Long values are abbreviated.",
+  {
+    ...target,
+    from: rev,
+    beforeName: name.optional(),
+    offset: ix.optional(),
+    limit: rev.max(100).optional(),
+  },
+  true,
+);
+add(
+  "restore_element",
+  "Restore one element or group by persistent #id from a prior revision.",
+  {
+    ...current,
+    from: rev,
+    selector: sel,
+    note: note.optional(),
+    dryRun: z.boolean().default(true),
+  },
+);
+tools.preview_svg.image = tools.publish_draft.image = true;
+
+for (const [action, [desc, fields]] of Object.entries(queries)) {
+  add(
+    action,
+    desc + " Units default to inches.",
+    { ...target, ...fields },
+    true,
+  );
+  tools[action].query = true;
+}
+for (const [action, [desc, fields]] of Object.entries(features)) {
+  add(
+    action,
+    desc +
+      " Preview by default. Set dryRun false to commit. Physical units default to inches.",
+    {
+      ...current,
+      action: z.literal(action).optional(),
+      ...fields,
+      dryRun: ops.dryRun,
+      note: note.optional(),
+      size: preview.size,
+    },
+  );
+  tools[action].feature = tools[action].image = true;
+}
+add(
+  "transaction",
+  "Render ordered operations privately. Set dryRun false to commit all changes as one revision, or showInReview true to share a draft.",
+  { ...current, ...ops, showInReview: bool, size: preview.size },
+);
+tools.transaction.image = true;
+
+const selection = {
+  base64: str.max(1700000).describe("Reference PNG or JPEG"),
+  size: rev.min(16).max(768).optional(),
+  region: z
+    .array(num)
+    .length(4)
+    .optional()
+    .describe("Original pixel x,y,width,height"),
+  seed: point.optional(),
+  mode: z
+    .enum(["all", "foreground", "background", "reflections", "connected"])
+    .optional(),
+  background: color.optional(),
+  colorTolerance: ix.max(510).optional(),
+  brightness: ix.max(255).optional(),
+};
+add(
+  "segment_image",
+  "Return selected pixels as transparent PNG. Foreground excludes edge-connected background. Connected uses seed. Reflections selects bright pixels.",
+  { ...selection, mode: selection.mode.default("foreground") },
+  true,
+);
+for (const action of ["trace_subject", "trace_region"]) {
+  add(
+    action,
+    "Trace a reference image with adjustable color segmentation, optional fixed hex palette and alpha levels. Defaults to a private preview. Set dryRun false to create a file.",
+    {
+      ...selection,
+      name,
+      colors: rev.max(32).optional(),
+      palette: palette.optional(),
+      alphaLevels: rev.max(255).optional(),
+      preserveTransparency: bool,
+      minDetail: ix.max(200).optional(),
+      tolerance: pos.optional(),
+      dryRun: ops.dryRun,
+      note: note.optional(),
+    },
+  );
+  tools[action].image = true;
+}
+
+add(
+  "export_artwork",
+  "Export a revision as base64. DXF uses flattened polylines. PDF and EPS flatten complex styling on white unless vectorOnly is set. Layers ZIP separates top-level objects. For symbols include additionalNames.",
+  {
+    ...target,
+    format: z.enum([
+      "svg",
+      "optimized_svg",
+      "png",
+      "webp",
+      "pdf",
+      "eps",
+      "dxf",
+      "symbol",
+      "layers_zip",
+    ]),
+    size: preview.size,
+    quality: ix.max(100).optional(),
+    selector: sel.optional(),
+    units: z.enum(["in", "mm", "cm"]).default("mm"),
+    tolerance: pos.optional(),
+    vectorOnly: bool,
+    additionalNames: list.optional(),
+  },
+  true,
+);
+tools.export_artwork.image = true;

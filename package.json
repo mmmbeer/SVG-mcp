@@ -15,9 +15,11 @@
   "type": "module",
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.3",
+    "@jsquash/webp": "^1.5.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@resvg/resvg-wasm": "^2.6.2",
     "@xmldom/xmldom": "^0.9.12",
+    "clipper-lib": "^6.4.2",
     "fast-png": "^8.0.0",
     "fflate": "^0.8.4",
     "imagetracerjs": "^1.2.6",

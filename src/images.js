@@ -1,3 +1,4 @@
+import { hex, nearest, reduceColors, rgb } from "./illustration.js";
 import { decode, encode, convertIndexedToRgb } from "fast-png";
 import jpeg from "jpeg-js";
 import tracer from "imagetracerjs";
@@ -74,7 +75,8 @@ function fit(img, size, up = true) {
     }
   return { data, width, height };
 }
-export function trace(op) {
+// Keep the original coordinate system so independent region traces align.
+function region(op) {
   const bytes = Buffer.from(
     op.base64.replace(/^data:image\/(png|jpeg);base64,/, ""),
     "base64",
@@ -82,7 +84,156 @@ export function trace(op) {
   check(bytes.length <= 1200000, "Use an input under 1.2 MB");
   const original = raster(bytes),
     img = fit(original, op.size ?? 512, false);
+  const { width: w, height: h, data } = img;
+  const [left, top, width, height] = op.region ?? [
+    0,
+    0,
+    original.width,
+    original.height,
+  ];
+  check(
+    left >= 0 &&
+      top >= 0 &&
+      width > 0 &&
+      height > 0 &&
+      left + width <= original.width &&
+      top + height <= original.height,
+    "Region outside source",
+  );
+  const x0 = Math.floor((left * w) / original.width),
+    x1 = Math.ceil(((left + width) * w) / original.width);
+  const y0 = Math.floor((top * h) / original.height),
+    y1 = Math.ceil(((top + height) * h) / original.height);
+  const mode = op.mode ?? "all",
+    tol = op.colorTolerance ?? 40;
+  const seen = new Uint8Array(w * h),
+    queue = new Int32Array(w * h);
+  let n = 0;
+  const seed = (x, y) => {
+    const i = y * w + x;
+    check(x >= x0 && y >= y0 && x < x1 && y < y1, "Seed outside region");
+    if (!seen[i]) {
+      seen[i] = 1;
+      queue[n++] = i;
+    }
+  };
+  let reference;
+  if (mode === "connected") {
+    check(op.seed, "Supply an original pixel seed");
+    const x = Math.floor((op.seed[0] * w) / original.width),
+      y = Math.floor((op.seed[1] * h) / original.height);
+    seed(x, y);
+    reference = data.slice(4 * queue[0], 4 * queue[0] + 4);
+  } else if (mode === "foreground" || mode === "background") {
+    const bg = op.background && rgb(op.background);
+    const edge = (x, y) => {
+      const i = 4 * (y * w + x);
+      if (
+        !bg ||
+        data[i + 3] === 0 ||
+        Math.hypot(data[i] - bg[0], data[i + 1] - bg[1], data[i + 2] - bg[2]) <=
+          tol
+      )
+        seed(x, y);
+    };
+    for (let x = x0; x < x1; x++) {
+      edge(x, y0);
+      edge(x, y1 - 1);
+    }
+    for (let y = y0; y < y1; y++) {
+      edge(x0, y);
+      edge(x1 - 1, y);
+    }
+    if (bg) reference = [...bg, 255];
+  }
+  for (let j = 0; j < n; j++) {
+    const k = queue[j],
+      x = k % w,
+      y = Math.floor(k / w);
+    for (const next of [
+      x > x0 ? k - 1 : -1,
+      x < x1 - 1 ? k + 1 : -1,
+      y > y0 ? k - w : -1,
+      y < y1 - 1 ? k + w : -1,
+    ]) {
+      if (next < 0 || seen[next]) continue;
+      const i = next * 4,
+        p = k * 4;
+      let d = 0;
+      for (let c = 0; c < 4; c++)
+        d += (data[i + c] - (reference ? reference[c] : data[p + c])) ** 2;
+      if (d <= tol * tol || (!data[i + 3] && !data[p + 3])) {
+        seen[next] = 1;
+        queue[n++] = next;
+      }
+    }
+  }
+  let pixels = 0;
+  for (let j = 0; j < seen.length; j++) {
+    const x = j % w,
+      y = Math.floor(j / w),
+      i = j * 4;
+    const keep =
+      x >= x0 &&
+      x < x1 &&
+      y >= y0 &&
+      y < y1 &&
+      (mode === "all" ||
+        (mode === "foreground"
+          ? !seen[j]
+          : mode === "reflections"
+            ? Math.min(data[i], data[i + 1], data[i + 2]) >=
+              (op.brightness ?? 215)
+            : seen[j]));
+    if (!keep || !data[i + 3]) data.fill(0, i, i + 4);
+    else pixels++;
+  }
+  check(pixels, "Empty selection. Adjust seed, region or color tolerance");
+  return { bytes, original, img, pixels };
+}
+export function segment(op) {
+  const { img, pixels } = region(op);
+  return { png: encode(img), pixels, width: img.width, height: img.height };
+}
+function quantized(img, op) {
+  const counts = new Map(),
+    data = img.data;
+  for (let i = 0; i < data.length; i += 4)
+    if (data[i + 3]) {
+      const c = hex([data[i] & 248, data[i + 1] & 248, data[i + 2] & 248]);
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+  const colors = op.palette?.map(rgb) ?? reduceColors(counts, op.colors ?? 6);
+  const entries = new Map();
+  // Preserve exact alpha whenever the color and alpha combinations fit.
+  const levels = new Set();
+  for (let i = 3; i < data.length; i += 4) if (data[i]) levels.add(data[i]);
+  const steps =
+    op.alphaLevels ??
+    (levels.size * colors.length <= 63
+      ? 255
+      : Math.max(1, Math.min(8, Math.floor(63 / colors.length))));
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3],
+      a = alpha
+        ? op.preserveTransparency === false
+          ? 255
+          : (Math.max(1, Math.round((alpha / 255) * steps)) * 255) / steps
+        : 0;
+    const [r, g, b] = alpha ? colors[nearest(data, i, colors)] : [0, 0, 0];
+    data.set([r, g, b, Math.round(a)], i);
+    entries.set([r, g, b, data[i + 3]].join(), { r, g, b, a: data[i + 3] });
+  }
+  check(
+    entries.size <= 64,
+    "Reduce colors or alphaLevels to keep at most 64 color/alpha combinations",
+  );
+  return Array.from(entries.values());
+}
+export function trace(op) {
+  const { bytes, original, img } = region(op);
   let pal;
+  if (op.advanced || op.palette) pal = quantized(img, op);
   if (op.threshold !== undefined) {
     pal = [
       { r: 0, g: 0, b: 0, a: 255 },
@@ -98,6 +249,7 @@ export function trace(op) {
   }
   const svg = tracer.imagedataToSVG(img, {
     pal,
+    colorquantcycles: pal ? 1 : 3,
     numberofcolors: op.colors ?? 6,
     mincolorratio: 0,
     pathomit: op.minDetail ?? 6,
@@ -123,7 +275,7 @@ export function trace(op) {
   check(paths, "No visible contours. Adjust threshold, colors or minDetail");
   return { svg: serialize(root), source: bytes, paths };
 }
-function frame(item, size, crop) {
+export function frame(item, size, crop) {
   if (item.sourceOnly) {
     check(!crop, "Use full view for source raster");
     return fit(raster(Buffer.from(item.source)), size);
@@ -151,10 +303,18 @@ function frame(item, size, crop) {
   try {
     const image = r.render();
     try {
+      // resvg exposes premultiplied RGBA. PNG and WebP expect straight alpha.
+      const data = new Uint8Array(image.pixels);
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a > 0 && a < 255)
+          for (let c = i; c < i + 3; c++)
+            data[c] = Math.min(255, Math.round((255 * data[c]) / a));
+      }
       return {
         width: image.width,
         height: image.height,
-        data: new Uint8Array(image.pixels),
+        data,
       };
     } finally {
       image.free();

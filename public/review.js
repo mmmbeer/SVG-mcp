@@ -10,6 +10,9 @@ export function versions({ history, drafts = [], source }, step) {
     }
     rows.push(row);
   }
+  for (const d of drafts)
+    if (!d.base && (!step || d.id <= step.id))
+      rows.push({ ...d, revision: -d.id });
   if (source) rows.push({ revision: 0, note: "Original upload" });
   return rows;
 }
@@ -17,7 +20,7 @@ export function reviewRows(details, step, name, active, items) {
   const rows = versions(details, step);
   if (name !== active) return rows;
   const cached = new Map(items.map((item) => [item.revision, item]));
-  return rows.map((row) => cached.get(row.revision) ?? row);
+  return rows.map((row) => Object.assign(cached.get(row.revision) ?? row, row));
 }
 export function target(step) {
   return step.draft ? -step.draft : step.revision;

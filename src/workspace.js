@@ -1,7 +1,15 @@
+import { exportArtwork } from "./export.js";
+import { precision } from "./precision.js";
+import {
+  identify,
+  differences,
+  restoreElement,
+  protectLocks,
+} from "./revisions.js";
 import { zipSync } from "fflate";
 import { paints, check, parse, serialize, inspect } from "./svg.js";
 import { measure, apply } from "./vector.js";
-import { render, trace } from "./images.js";
+import { render, trace, segment } from "./images.js";
 import { tools } from "./schemas.js";
 
 export class Store {
@@ -22,7 +30,7 @@ export class Store {
     if (!columns.includes("draft"))
       sql.exec("ALTER TABLE log ADD COLUMN draft INTEGER");
     sql.exec(
-      "CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY, name TEXT, base INTEGER, note TEXT, created INTEGER, svg TEXT)",
+      "CREATE TABLE IF NOT EXISTS checkpoints(name TEXT,label TEXT,revision INTEGER, PRIMARY KEY(name,label)); CREATE TABLE IF NOT EXISTS branches(name TEXT PRIMARY KEY,origin TEXT,revision INTEGER); CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY, name TEXT, base INTEGER, note TEXT, created INTEGER, svg TEXT)",
     );
   }
   rows(query, ...args) {
@@ -31,7 +39,8 @@ export class Store {
   files() {
     return this.rows(
       `SELECT a.*, (SELECT max(d.id) FROM drafts d WHERE d.name=a.name AND d.base=a.revision) AS draft
-        FROM (SELECT name,max(revision) AS revision,created FROM art GROUP BY name) a
+        FROM (SELECT name,max(revision) AS revision,created FROM (
+        SELECT name,revision,created FROM art UNION ALL SELECT name,0,created FROM drafts WHERE base=0) GROUP BY name) a
         ORDER BY created DESC,name`,
     );
   }
@@ -99,7 +108,13 @@ export class Store {
       revision ?? null,
     )[0];
     check(row, "File or revision not found: " + name);
-    return row;
+    // Never make large legacy revisions unreadable just because adding IDs would exceed the limit.
+    try {
+      return { ...row, svg: identify(row.svg, true) };
+    } catch (e) {
+      if (!/identifiers/.test(e.message)) throw e;
+      return row;
+    }
   }
   original(name) {
     return this.rows("SELECT source FROM originals WHERE name=?", name)[0]
@@ -107,7 +122,7 @@ export class Store {
   }
   history(name) {
     return this.rows(
-      "SELECT revision,created,note FROM art WHERE name=? ORDER BY revision DESC",
+      "SELECT revision,created,note,(SELECT group_concat(label, ' · ') FROM checkpoints c WHERE c.name=art.name AND c.revision=art.revision) AS checkpoint FROM art WHERE name=? ORDER BY revision DESC",
       name,
     );
   }
@@ -119,7 +134,7 @@ export class Store {
     );
     return row;
   }
-  save(name, revision, svg, note, source) {
+  save(name, revision, svg, note, source, checked = false) {
     const m = parse(svg);
     if (revision === 1) {
       check(
@@ -131,7 +146,8 @@ export class Store {
         "Workspace limit is 100 files",
       );
     }
-    const clean = serialize(m.root);
+    const clean = identify(serialize(m.root));
+    if (!checked && revision > 1) protectLocks(this.get(name).svg, clean);
     check(Buffer.byteLength(clean) <= 800000, "SVG exceeds 800 KB");
     this.sql.exec(
       "INSERT INTO art VALUES (?,?,?,?,?)",
@@ -148,13 +164,55 @@ export class Store {
   }
   zip(names) {
     const files = {};
-    for (const n of names) files[n] = Buffer.from(this.get(n).svg);
+    for (const n of names)
+      if (this.history(n).length) files[n] = Buffer.from(this.get(n).svg);
+      else check(this.drafts(n).length, "File not found: " + n);
     return zipSync(files, { level: 4 });
   }
   execute(tool, input, link) {
     check(Object.hasOwn(tools, tool), "Unknown tool");
     const a = tools[tool].schema.parse(input);
     const { name, revision, note } = a;
+    if (tools[tool].query)
+      return precision(parse(this.get(name, revision).svg), {
+        ...a,
+        action: tool,
+      });
+    if (tools[tool].feature || tool === "transaction") {
+      const original = this.current(a);
+      const { svg, results } = apply(
+        original.svg,
+        a.operations ?? [{ ...a, action: tool }],
+      );
+      const image = render({ svg }, a);
+      const meta = tool === "transaction" ? { results } : results[0];
+      const saved = a.dryRun
+        ? {
+            name,
+            revision,
+            ...(a.showInReview
+              ? {
+                  draft: this.preview(
+                    name,
+                    revision,
+                    svg,
+                    note ?? "Proposed changes",
+                  ),
+                }
+              : {}),
+          }
+        : this.save(name, revision + 1, svg, note ?? tool, undefined, true);
+      return {
+        ...saved,
+        ...meta,
+        warnings: [
+          ...new Set([...(saved.warnings ?? []), ...(meta.warnings ?? [])]),
+        ],
+        preview: { width: image.width, height: image.height },
+        png: image.png,
+        dryRun: a.dryRun,
+      };
+    }
     switch (tool) {
       case "workspace":
         return this.state();
@@ -206,6 +264,34 @@ export class Store {
             this.save(f.name, 1, f.svg, "Imported SVG"),
           ),
         };
+      case "segment_image":
+        return segment(a);
+      case "trace_region":
+      case "trace_subject": {
+        check(
+          tool !== "trace_region" || a.region || a.seed,
+          "Choose a region or seed",
+        );
+        const { svg, source, paths } = trace({
+          ...a,
+          advanced: true,
+          mode:
+            a.mode ??
+            (a.seed
+              ? "connected"
+              : tool === "trace_subject"
+                ? "foreground"
+                : "all"),
+        });
+        const image = render({ svg }, a);
+        return {
+          ...(a.dryRun
+            ? { dryRun: true }
+            : this.save(name, 1, svg, note ?? "Traced selection", source)),
+          ...image,
+          paths,
+        };
+      }
       case "trace": {
         const { svg, source, paths } = trace(a);
         return {
@@ -222,7 +308,109 @@ export class Store {
       case "measure":
         return measure(this.get(name, revision).svg, a.selector, a.offset);
       case "history":
-        return { revisions: this.history(name) };
+        return {
+          revisions: this.history(name),
+          drafts: this.drafts(name),
+          branch: this.rows(
+            "SELECT origin,revision FROM branches WHERE name=?",
+            name,
+          )[0],
+        };
+      case "checkpoint": {
+        this.get(name, revision);
+        check(
+          !this.rows(
+            "SELECT 1 FROM checkpoints WHERE name=? AND label=?",
+            name,
+            a.label,
+          ).length,
+          "Label already exists",
+        );
+        this.sql.exec(
+          "INSERT INTO checkpoints VALUES(?,?,?)",
+          name,
+          a.label,
+          revision,
+        );
+        this.log(a.label, name, null, revision);
+        return { name, revision, label: a.label };
+      }
+      case "branch": {
+        const base = this.get(name, revision);
+        const saved = this.save(
+          a.as,
+          1,
+          base.svg,
+          "Branched from " + name + " v" + base.revision,
+          this.original(name),
+        );
+        this.sql.exec(
+          "INSERT INTO branches VALUES(?,?,?)",
+          a.as,
+          name,
+          base.revision,
+        );
+        return saved;
+      }
+      case "diff_elements":
+        return differences(
+          this.get(a.beforeName ?? name, a.from).svg,
+          this.get(name, revision).svg,
+          a.offset,
+          a.limit,
+        );
+      case "restore_element": {
+        const row = this.current(a);
+        const svg = restoreElement(
+          row.svg,
+          this.get(name, a.from).svg,
+          a.selector,
+        );
+        parse(svg);
+        protectLocks(row.svg, svg);
+        return a.dryRun
+          ? { dryRun: true, ...differences(row.svg, svg) }
+          : this.save(
+              name,
+              revision + 1,
+              svg,
+              note ?? "Restored " + a.selector + " from v" + a.from,
+            );
+      }
+      case "preview_svg":
+        return render({ svg: a.svg }, a);
+      case "publish_draft":
+      case "commit_draft": {
+        if (revision === 0) check(!this.history(name).length, "Stale revision");
+        else this.current(a);
+        if (tool === "publish_draft") {
+          const svg = identify(a.svg);
+          if (revision) protectLocks(this.get(name).svg, svg);
+          const image = render({ svg }, a);
+          return {
+            ...image,
+            draft: this.preview(
+              name,
+              revision,
+              svg,
+              note ?? "Work in progress",
+            ),
+            revision,
+          };
+        }
+        check(
+          this.drafts(name).some(
+            (d) => d.id === a.draft && d.base === revision,
+          ),
+          "Draft missing or stale",
+        );
+        return this.save(
+          name,
+          revision + 1,
+          this.draft(name, a.draft),
+          note ?? "Saved draft " + a.draft,
+        );
+      }
       case "restore":
         this.current(a);
         return this.save(
@@ -257,6 +445,8 @@ export class Store {
                       .map((o) => o.action)
                       .join(", ")
                       .slice(0, 300),
+                  undefined,
+                  true,
                 );
           return { ...result, changed, results };
         });
@@ -303,6 +493,8 @@ export class Store {
         check(!source || base.source, "Missing source image");
         return render(row, a, base);
       }
+      case "export_artwork":
+        return exportArtwork(this, a, this.encodeWebp);
       case "export_batch":
         return { base64: Buffer.from(this.zip(a.names)).toString("base64") };
     }
