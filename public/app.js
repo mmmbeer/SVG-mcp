@@ -1,3 +1,4 @@
+import { versions, target, label, prior, asset } from "./review.js";
 import { checkTools } from "./check-tools.js";
 const $ = (id) => document.getElementById(id);
 const icons = {
@@ -22,7 +23,9 @@ function historyReplace() {
   window.history.replaceState(null, "", "/");
   location.reload();
 }
-const review = new URLSearchParams(location.hash.slice(1)).get("review");
+const review =
+  new URLSearchParams(location.hash.slice(1)).get("review") ??
+  (location.pathname.startsWith("/review") ? "" : null);
 const token = review !== null ? review : localStorage.getItem("svgKey");
 // A new review fragment must never leave the previous workspace visible.
 window.addEventListener("hashchange", () => location.reload());
@@ -88,14 +91,74 @@ function split() {
   $("divider").style.left = x + "%";
 }
 $("slide").oninput = split;
-function display() {
+function waiting(title, note = "") {
+  ++serial;
+  release();
+  active = null;
+  items = [];
+  version = null;
+  selectedStep = null;
+  $("empty").hidden = false;
+  $("emptyTitle").textContent = title;
+  $("emptyNote").textContent = note;
+  $("files").replaceChildren(new Option("Workspace"));
+  $("files").disabled = true;
+  $("history").replaceChildren();
+  $("count").textContent = "0 versions";
+  $("example").hidden = $("resume").hidden = $("all").hidden = true;
+  $("versionsTitle").textContent = "Versions";
+  for (const id of ["version", "size", "dimensions", "xml"])
+    $(id).textContent = "";
+  for (const el of document.querySelectorAll("[data-mode],#download"))
+    el.disabled = true;
+  for (const id of ["previous", "current"]) $(id).removeAttribute("src");
+}
+function release() {
+  for (const i of items) if (i.url) URL.revokeObjectURL(i.url);
+}
+let selectedStep = null,
+  latestState = null,
+  choice = 0,
+  visibleCount = 15,
+  followFile = null;
+async function fetchRow(row, name) {
+  if (row.blob) return row;
+  if (!row.loading)
+    row.loading = (async () => {
+      const blob = await (await api(asset(row, name))).blob();
+      row.svg = row.revision ? await blob.text() : null;
+      row.blob = blob;
+      return row;
+    })().finally(() => {
+      delete row.loading;
+    });
+  return row.loading;
+}
+function objectURL(row) {
+  if (!row.url) row.url = URL.createObjectURL(row.blob);
+  return row.url;
+}
+async function display() {
   const item = items.find((i) => i.revision === version);
   if (!item) return;
+  const change = ++choice;
   if (
     (mode === "compare" && items.length < 2) ||
-    (mode === "source" && !item.svg)
+    (mode === "source" && version === 0)
   )
     mode = "preview";
+  const others = items.filter((i) => i !== item);
+  if (!others.some((i) => i.revision === baseline))
+    baseline = prior(items, version);
+  const old = others.find((i) => i.revision === baseline);
+  $("download").disabled = $("savepng").disabled = true;
+  await Promise.all([
+    fetchRow(item, active),
+    mode === "compare" && old ? fetchRow(old, active) : null,
+  ]);
+  if (change !== choice || !items.includes(item)) return;
+  $("empty").hidden = true;
+  $("download").disabled = $("savepng").disabled = false;
   for (const el of document.querySelectorAll("[data-mode]")) {
     el.setAttribute("aria-pressed", el.dataset.mode === mode);
     el.disabled =
@@ -107,37 +170,38 @@ function display() {
   $("canvas").hidden = $("zoom").hidden = mode === "source";
   $("xml").hidden = mode !== "source";
   $("xml").textContent = item.svg?.replaceAll("><", ">\n<") || "";
-  $("current").src = item.url;
-  $("current").onload = () => {
-    const img = $("current");
+  const img = $("current");
+  img.onload = () => {
     ratio = img.naturalWidth / img.naturalHeight || 1;
     fit();
     $("dimensions").textContent =
       img.naturalWidth + " × " + img.naturalHeight + " px";
   };
-  $("version").textContent = version
-    ? "Revision " + version + " of " + latest
-    : "Original raster";
+  img.src = objectURL(item);
+  $("version").textContent =
+    version > 0
+      ? label(version) + " of " + latest
+      : label(version) +
+        (version < 0 ? " · Based on revision " + item.base : "");
   $("size").textContent = (item.blob.size / 1024).toFixed(1) + " KB";
-  const others = items.filter((i) => i !== item);
-  if (!others.some((i) => i.revision === baseline))
-    baseline =
-      others.find((i) => i.revision < version)?.revision ?? others[0]?.revision;
   $("before").replaceChildren(
     ...others.map(
       (i) =>
         new Option(
-          i.revision ? "Revision " + i.revision : "Original",
+          label(i.revision),
           i.revision,
           false,
           i.revision === baseline,
         ),
     ),
   );
-  if (others.length)
-    $("previous").src = others.find((i) => i.revision === baseline).url;
-  for (const b of $("history").children)
-    b.classList.toggle("selected", Number(b.dataset.rev) === version);
+  if (mode === "compare" && old) $("previous").src = objectURL(old);
+  for (const b of $("history").querySelectorAll("[data-rev]")) {
+    const chosen = Number(b.dataset.rev) === version;
+    b.classList.toggle("selected", chosen);
+    b.setAttribute("aria-pressed", chosen);
+    if (chosen && b.querySelector(".thumb")) thumbnail(b, item);
+  }
   fit();
 }
 $("before").onchange = () => {
@@ -155,7 +219,9 @@ $("download").onclick = () => {
     download(
       item.blob,
       item.svg
-        ? active
+        ? version < 0
+          ? active.slice(0, -4) + "-draft-" + -version + ".svg"
+          : active
         : active.slice(0, -4) +
             (item.blob.type === "image/jpeg" ? ".jpg" : ".png"),
     );
@@ -188,38 +254,79 @@ $("savepng").onclick = async () => {
 };
 $("all").onclick = async () =>
   download(await (await api("zip")).blob(), "artwork.zip");
-const label = (r) => (r ? "Revision " + r : "Source raster");
+async function thumbnail(row, item) {
+  try {
+    await fetchRow(item, active);
+    if (!items.includes(item) || !row.isConnected) return;
+    const image = make("img");
+    image.alt = "";
+    image.src = objectURL(item);
+    row.querySelector(".thumb")?.replaceWith(image);
+  } catch {
+    /* A failed thumbnail must not block the main preview. */
+  }
+}
 function history() {
+  $("versionsTitle").textContent = selectedStep ? "At this step" : "Versions";
   $("count").textContent =
     items.length + (items.length === 1 ? " version" : " versions");
+  $("resume").hidden = !selectedStep;
+  $("resume").textContent = sample ? "All versions" : "Back to live";
   $("history").replaceChildren();
-  for (const i of items) {
+  for (const [index, i] of items.slice(0, visibleCount).entries()) {
     const row = make("button", null, "rev"),
-      img = make("img"),
       text = make("div", label(i.revision));
     row.dataset.rev = i.revision;
-    img.src = i.url;
-    img.alt = "";
     text.append(make("span", i.note));
-    row.append(img, text);
+    row.append(
+      make(
+        "div",
+        i.revision > 0 ? "v" + i.revision : i.revision === 0 ? "PNG" : "Draft",
+        "thumb",
+      ),
+      text,
+    );
     row.onclick = () => {
       version = i.revision;
-      baseline = version - 1;
+      baseline = prior(items, version);
+      if (!selectedStep && version !== items[0].revision) {
+        selectedStep = { id: Infinity, name: active, revision: latest };
+        $("resume").hidden = false;
+      }
       display();
     };
     $("history").append(row);
+    if (index < 4 || i.blob || i.revision === version) thumbnail(row, i);
+  }
+  if (items.length > visibleCount) {
+    const more = make("button", "Show earlier versions");
+    more.onclick = () => {
+      visibleCount += 15;
+      history();
+      display();
+    };
+    $("history").append(more);
   }
 }
 function events(log) {
-  $("timeline").replaceChildren();
-  for (const event of log.slice(0, 10)) {
-    const e = make("div", event.note, "event");
+  const el = $("timeline");
+  const scroll = el.scrollTop;
+  el.replaceChildren();
+  for (const event of log) {
+    const linked = event.revision != null;
+    const e = make(linked ? "button" : "div", event.note, "event");
+    if (linked) {
+      e.setAttribute("aria-pressed", event.id === selectedStep?.id);
+      e.onclick = () => openStep(event);
+      e.title = "Show artwork at this step";
+    }
     e.append(
       make(
         "span",
         [
           event.extra,
           event.name,
+          linked ? label(target(event)) : "",
           event.percent != null ? event.percent + "%" : "",
           event.created
             ? new Date(event.created).toLocaleTimeString([], {
@@ -232,10 +339,28 @@ function events(log) {
           .join(" · "),
       ),
     );
-    $("timeline").append(e);
+    el.append(e);
   }
+  el.scrollTop = scroll;
 }
-async function load(name, demo = false) {
+async function openStep(step) {
+  mode = "preview";
+  await load(step.name, sample, step);
+  if (matchMedia("(max-width: 780px)").matches)
+    $("stage").scrollIntoView({ block: "center" });
+}
+function currentFile() {
+  const state = latestState;
+  const name = followFile ?? state.events.find((e) => e.revision)?.name;
+  return state.files.find((f) => f.name === name) || state.files[0];
+}
+$("resume").onclick = () => {
+  followFile = null;
+  mode = "preview";
+  if (sample) return example();
+  return load(currentFile().name);
+};
+async function load(name, demo = false, step = null) {
   const request = ++serial;
   const path = "name=" + encodeURIComponent(name);
   const rows = [];
@@ -264,46 +389,75 @@ async function load(name, demo = false) {
         note: ["Final palette", "Foreground detail", "Base shapes"][i],
       });
   } else {
-    const { history, source } = await (await api("history?" + path)).json();
-    const entries = history.slice(0, 15);
-    if (source) entries.push({ revision: 0, note: "Original upload" });
-    for (const row of entries) {
+    const details = await (await api("history?" + path)).json();
+    if (request !== serial) return;
+    for (const row of versions(details, step)) {
       const cached =
-        !sample &&
         name === active &&
+        !sample &&
         items.find((i) => i.revision === row.revision);
-      const blob =
-        cached?.blob ??
-        (await (
-          await api(
-            row.revision
-              ? "svg?" + path + "&revision=" + row.revision
-              : "original?" + path,
-          )
-        ).blob());
-      rows.push({ ...row, blob, svg: row.revision ? await blob.text() : null });
-      if (request !== serial) return;
+      rows.push(cached ?? row);
     }
   }
+  if (demo && step)
+    rows.splice(
+      0,
+      rows.findIndex((i) => i.revision === step.revision),
+    );
+  const next = step ? target(step) : rows[0]?.revision;
+  const item = rows.find((i) => i.revision === next);
+  if (!item)
+    throw Error("This version is unavailable. Return to the latest artwork.");
+  await fetchRow(item, name);
   if (request !== serial) return;
-  for (const i of items) URL.revokeObjectURL(i.url);
-  items = rows.map((i) => ({ ...i, url: URL.createObjectURL(i.blob) }));
-  sample = demo;
+  for (const i of items)
+    if (i.url && !rows.includes(i)) URL.revokeObjectURL(i.url);
+  selectedStep = step;
   active = name;
-  version = latest = items[0].revision;
-  baseline = version - 1;
+  sample = demo;
+  items = rows;
+  latest = rows.find((r) => r.revision > 0)?.revision;
+  version = next;
+  baseline = prior(items, next);
   zoom = 1;
+  visibleCount = 15;
+  $("files").disabled = false;
+  $("files").value = name;
   $("example").hidden = !demo;
+  events(latestState.events);
   history();
-  display();
+  await display();
 }
 async function example() {
   $("files").replaceChildren(new Option("alpine.svg"));
-  events([
-    { note: "Built the landscape", extra: "Sky, mountain and lake shapes" },
-    { note: "Added the foreground", extra: "Pines and water reflections" },
-    { note: "Applied the final palette", extra: "Warm sky and cool shadows" },
-  ]);
+  $("status").textContent = "Example";
+  $("hint").textContent =
+    "Connect an MCP client to follow your agent’s edits here.";
+  latestState = {
+    events: [
+      {
+        id: 1,
+        revision: 1,
+        name: "alpine.svg",
+        note: "Built the landscape",
+        extra: "Sky, mountain and lake shapes",
+      },
+      {
+        id: 2,
+        revision: 2,
+        name: "alpine.svg",
+        note: "Added the foreground",
+        extra: "Pines and water reflections",
+      },
+      {
+        id: 3,
+        revision: 3,
+        name: "alpine.svg",
+        note: "Applied the final palette",
+        extra: "Warm sky and cool shadows",
+      },
+    ],
+  };
   await load("alpine.svg", true);
 }
 let busy = false;
@@ -313,41 +467,58 @@ async function refresh() {
   try {
     const state = await (await api("state")).json();
     const key = JSON.stringify(state);
-    if (stamp !== key) {
-      const files = state.files;
-      $("hint").textContent = review
-        ? "Read-only workspace"
-        : "Waiting for your agent’s first file. Showing an example.";
-      if (files.length) {
-        $("hint").textContent =
-          (review ? "Read-only · " : "") +
-          "Showing up to 15 recent revisions per file.";
-        $("files").replaceChildren(
-          ...files.map(
-            (f) =>
-              new Option(f.name, f.name, false, !sample && f.name === active),
-          ),
-        );
-        const selected =
-          files.find((f) => !sample && f.name === active) || files[0];
-        if (sample || selected.name !== active || selected.revision !== latest)
-          await load(selected.name);
-        $("all").hidden = files.length < 2;
-      } else if (!sample || !items.length) await example();
-      if (state.events.length || files.length) events(state.events);
-      $("status").textContent = files.length ? "Live" : "Waiting";
-      stamp = key;
+    if (stamp === key) return;
+    latestState = state;
+    const { files } = state;
+    $("hint").textContent =
+      (review ? "Read-only · " : "") +
+      "Select an activity step to see the versions available then.";
+    if (files.length) {
+      $("files").replaceChildren(
+        ...files.map(
+          (f) => new Option(f.name, f.name, false, f.name === active),
+        ),
+      );
+      const selected = currentFile();
+      if (
+        !selectedStep &&
+        (selected.name !== active ||
+          selected.revision !== latest ||
+          target(selected) !== items[0]?.revision)
+      )
+        await load(selected.name);
+      $("all").hidden = files.length < 2;
+    } else {
+      waiting(
+        "Waiting for the first preview",
+        state.events[0]?.note ??
+          "The artwork will appear here as soon as your agent creates it.",
+      );
     }
+    events(state.events);
+    $("status").textContent = files.length
+      ? "Live"
+      : state.events.length
+        ? "Working"
+        : "Waiting";
+    stamp = key;
   } catch (e) {
     $("status").textContent = "Offline";
     stamp = "";
+    if (!items.length)
+      waiting(
+        "Unable to open workspace",
+        "Check the full review link. Retrying automatically.",
+      );
     toast(e.message);
   } finally {
     busy = false;
   }
 }
-$("files").onchange = () =>
-  load($("files").value).catch((e) => toast(e.message));
+$("files").onchange = () => {
+  followFile = $("files").value;
+  return load(followFile).catch((e) => toast(e.message));
+};
 $("address").value = endpoint;
 $("config").textContent =
   '[mcp_servers.svg]\nurl = "' +
@@ -397,10 +568,18 @@ $("tools").onclick = async () => {
   );
 };
 window.addEventListener("unhandledrejection", (e) => toast(e.reason.message));
-if (!token) await example();
+waiting("Opening artwork…");
+if (review !== null && !/^view_[0-9a-f]{64}$/.test(review)) {
+  waiting(
+    "Incomplete review link",
+    "Open the full link from your agent, including the #review section.",
+  );
+  $("status").textContent = "Unavailable";
+  $("hint").textContent = "Ask your agent for the full review link.";
+} else if (!token) await example();
 else {
   await refresh();
-  setInterval(refresh, 5000);
+  setInterval(refresh, 3000);
   document.addEventListener("visibilitychange", refresh);
 }
 

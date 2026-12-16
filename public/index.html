@@ -25,7 +25,7 @@
           <div class="file">
             <span data-icon="file"></span
             ><select id="files" aria-label="Artwork"></select
-            ><small id="example">Example</small>
+            ><small hidden id="example">Example</small>
           </div>
           <nav>
             <button data-mode="preview" aria-pressed="true">Preview</button
@@ -43,6 +43,13 @@
           </div>
         </div>
         <div id="stage">
+          <div id="empty" role="status">
+            <div>
+              <img src="/mark.svg" width="34" height="34" alt="" />
+              <h2 id="emptyTitle">Opening artwork…</h2>
+              <p id="emptyNote"></p>
+            </div>
+          </div>
           <div id="canvas">
             <div id="paper">
               <img id="current" alt="Selected artwork" /><img
@@ -89,11 +96,12 @@
       <aside>
         <div class="row">
           <h2>Agent activity</h2>
-          <small id="status">Example</small>
+          <small id="status">Loading</small>
         </div>
         <div id="timeline"></div>
         <div class="row">
-          <h2>Revisions</h2>
+          <h2 id="versionsTitle">Versions</h2>
+          <button hidden id="resume">Back to live</button>
           <span id="count"></span>
         </div>
         <div id="history"></div>

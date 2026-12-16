@@ -10,13 +10,29 @@ export class Store {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS art(name TEXT,revision INTEGER,svg TEXT,note TEXT,created INTEGER,PRIMARY KEY(name,revision));CREATE TABLE IF NOT EXISTS originals(name TEXT PRIMARY KEY,source BLOB);CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,note TEXT,name TEXT,percent INTEGER,created INTEGER)",
     );
+    // Keep old workspace databases and links usable. Backfill only versions
+    // that already existed when a historical progress note was posted.
+    const columns = this.rows("PRAGMA table_info(log)").map((c) => c.name);
+    if (!columns.includes("revision")) {
+      sql.exec("ALTER TABLE log ADD COLUMN revision INTEGER");
+      sql.exec(
+        "UPDATE log SET revision=(SELECT a.revision FROM art a WHERE a.name=log.name AND a.created<=log.created ORDER BY a.revision DESC LIMIT 1)",
+      );
+    }
+    if (!columns.includes("draft"))
+      sql.exec("ALTER TABLE log ADD COLUMN draft INTEGER");
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY, name TEXT, base INTEGER, note TEXT, created INTEGER, svg TEXT)",
+    );
   }
   rows(query, ...args) {
     return this.sql.exec(query, ...args).toArray();
   }
   files() {
     return this.rows(
-      "SELECT name,max(revision) AS revision,created FROM art GROUP BY name ORDER BY created DESC,name",
+      `SELECT a.*, (SELECT max(d.id) FROM drafts d WHERE d.name=a.name AND d.base=a.revision) AS draft
+        FROM (SELECT name,max(revision) AS revision,created FROM art GROUP BY name) a
+        ORDER BY created DESC,name`,
     );
   }
   state() {
@@ -25,15 +41,55 @@ export class Store {
       events: this.rows("SELECT * FROM log ORDER BY id DESC LIMIT 100"),
     };
   }
-  log(note, name = null, percent = null) {
+  log(note, name = null, percent = null, revision = null, draft = null) {
     this.sql.exec(
-      "INSERT INTO log(note,name,percent,created) VALUES(?,?,?,?)",
+      "INSERT INTO log(note,name,percent,created,revision,draft) VALUES(?,?,?,?,?,?)",
       note,
       name,
       percent,
       Date.now(),
+      revision,
+      draft,
     );
+    const id = this.rows("SELECT last_insert_rowid() AS id")[0].id;
     this.sql.exec("DELETE FROM log WHERE id <= (SELECT max(id)-250 FROM log)");
+    return id;
+  }
+  preview(name, base, svg, note) {
+    const id = this.log(note, name, null, base);
+    this.sql.exec("UPDATE log SET draft=? WHERE id=?", id, id);
+    this.sql.exec(
+      "INSERT INTO drafts VALUES(?,?,?,?,?,?)",
+      id,
+      name,
+      base,
+      note,
+      Date.now(),
+      svg,
+    );
+    // Keep temporary previews bounded independently from saved revisions.
+    this.sql.exec(
+      "DELETE FROM drafts WHERE id IN (SELECT id FROM drafts ORDER BY id DESC LIMIT -1 OFFSET 12)",
+    );
+    this.sql.exec(
+      "UPDATE log SET draft=NULL, revision=NULL, note=note || ' (draft expired)' WHERE draft IS NOT NULL AND draft NOT IN (SELECT id FROM drafts)",
+    );
+    return id;
+  }
+  drafts(name) {
+    return this.rows(
+      "SELECT id,base,note,created FROM drafts WHERE name=? ORDER BY id DESC",
+      name,
+    );
+  }
+  draft(name, id) {
+    const row = this.rows(
+      "SELECT svg FROM drafts WHERE name=? AND id=?",
+      name,
+      id,
+    )[0];
+    check(row, "This draft is no longer available");
+    return row.svg;
   }
   get(name, revision) {
     const row = this.rows(
@@ -87,7 +143,7 @@ export class Store {
     );
     if (source)
       this.sql.exec("INSERT INTO originals VALUES (?,?)", name, source);
-    this.log(note, name);
+    this.log(note, name, null, revision);
     return { name, revision, warnings: m.warnings };
   }
   zip(names) {
@@ -105,11 +161,26 @@ export class Store {
       case "review_link":
         return {
           url: link,
-          scope: "Read all workspace files, revisions, originals and progress",
+          scope:
+            "Read all workspace files, revisions, shared drafts, originals and progress",
         };
-      case "progress":
-        this.log(note, name, a.percent);
+      case "progress": {
+        const files = this.files();
+        const recent = this.rows(
+          "SELECT name FROM log WHERE revision IS NOT NULL ORDER BY id DESC LIMIT 1",
+        )[0];
+        const file =
+          files.find((f) => f.name === (name ?? recent?.name)) ??
+          (name ? null : files[0]);
+        this.log(
+          note,
+          name ?? file?.name,
+          a.percent,
+          file?.revision,
+          file?.draft,
+        );
         return { posted: true };
+      }
       case "create": {
         const w = a.width ?? 800,
           h = a.height ?? 600;
@@ -194,10 +265,22 @@ export class Store {
       case "preview_edit": {
         const original = this.current(a);
         const { svg, results } = apply(original.svg, a.operations);
-        return {
-          results,
-          ...render({ svg }, a, a.mode === "result" ? null : original),
-        };
+        const image = render({ svg }, a, a.mode === "result" ? null : original);
+        const draft =
+          a.showInReview === false
+            ? undefined
+            : this.preview(
+                name,
+                revision,
+                svg,
+                note ||
+                  "Previewed " +
+                    a.operations
+                      .map((o) => o.action)
+                      .join(", ")
+                      .slice(0, 285),
+              );
+        return { results, ...image, draft };
       }
       case "palette":
         return paints(parse(this.get(name, revision).svg));

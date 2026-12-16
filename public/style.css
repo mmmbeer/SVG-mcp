@@ -540,3 +540,83 @@ code {
     padding: 10px 14px;
   }
 }
+#empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  background: #f7f8fb;
+  z-index: 2;
+  padding: 24px;
+}
+#empty h2 {
+  margin: 10px 0 4px;
+}
+#empty p {
+  margin: 0;
+  max-width: 370px;
+  overflow-wrap: anywhere;
+}
+#timeline {
+  margin: 15px -7px 18px;
+  padding: 0 6px 16px;
+}
+.event,
+.event:last-child {
+  display: block;
+  text-align: left;
+  padding: 9px 9px 9px 37px;
+  width: 100%;
+  line-height: 1.45;
+}
+.event:before {
+  left: 7px;
+  top: 9px;
+}
+.event:not(:last-child):after {
+  left: 17px;
+  top: 33px;
+  bottom: -6px;
+}
+button.event:hover,
+button.event[aria-pressed="true"] {
+  background: #f2f1ff;
+  color: #4335b4;
+}
+button.event[aria-pressed="true"]:before {
+  color: white;
+  background: var(--accent);
+}
+button.event span {
+  color: #6052bc;
+}
+#resume {
+  color: var(--accent);
+  padding: 5px 9px;
+  background: #f1efff;
+  white-space: nowrap;
+}
+#history {
+  flex-shrink: 0;
+}
+#history .rev div {
+  min-width: 0;
+}
+.thumb {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 5px;
+  background: #f2f3f7;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rev img {
+  flex: none;
+}
+#version {
+  overflow-wrap: anywhere;
+}

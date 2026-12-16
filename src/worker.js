@@ -73,7 +73,11 @@ export class Workspace extends DurableObject {
           throw Error("Workspace storage limit reached");
         return output;
       });
-      if (!tools[tool].definition.annotations.readOnlyHint && !result.dryRun)
+      if (
+        !tools[tool].definition.annotations.readOnlyHint &&
+        !result.dryRun &&
+        (tool !== "preview_edit" || result.draft)
+      )
         await this.ctx.storage.setAlarm(Date.now() + lifetime);
       const content = [{ type: "text", text: JSON.stringify(result) }];
       if (png)
@@ -95,8 +99,18 @@ export class Workspace extends DurableObject {
       const name = url.searchParams.get("name"),
         rev = Number(url.searchParams.get("revision")) || undefined;
       if (p === "/api/state") return json(s.state());
+      if (p === "/api/draft")
+        return binary(
+          s.draft(name, Number(url.searchParams.get("id"))),
+          "image/svg+xml",
+          name,
+        );
       if (p === "/api/history")
-        return json({ history: s.history(name), source: !!s.original(name) });
+        return json({
+          history: s.history(name),
+          drafts: s.drafts(name),
+          source: !!s.original(name),
+        });
       if (p === "/api/svg")
         return binary(s.get(name, rev).svg, "image/svg+xml", name);
       if (p === "/api/original") {
@@ -140,7 +154,7 @@ async function mcpRequest(req, env, auth) {
   if (Array.isArray(data)) return failure("Use one MCP message per request");
   const bearer = auth.kind === "svg";
   const server = new Server(
-    { name: "svg-mcp", version: "1.1.1" },
+    { name: "svg-mcp", version: "1.2.0" },
     {
       capabilities: { tools: {} },
       instructions: instructions(bearer),
@@ -160,9 +174,10 @@ async function mcpRequest(req, env, auth) {
         await env.WORKSPACES.getByName(id).begin();
         return result({
           workspaceKey,
+          reviewUrl: new URL(req.url).origin + "/review#review=view_" + id,
           expiresAfterInactiveDays: 30,
           instructions:
-            "Reuse workspaceKey only with this SVG MCP server. Keep it private. Use review_link for a read-only URL.",
+            "Reuse workspaceKey only with this SVG MCP server. Keep it private. Share the complete reviewUrl with the user now, including its fragment. Post progress and save early versions as you work.",
         });
       }
       if (!Object.hasOwn(tools, name)) return errorResult("Unknown tool");
@@ -180,7 +195,7 @@ async function mcpRequest(req, env, auth) {
         return errorResult(
           "Keep the private workspaceKey out of artwork, filenames, and progress notes.",
         );
-      const link = new URL(req.url).origin + "/#review=view_" + id;
+      const link = new URL(req.url).origin + "/review#review=view_" + id;
       return await env.WORKSPACES.getByName(id).run(name, args, link, !bearer);
     } catch (e) {
       return errorResult(e.message);
@@ -196,6 +211,8 @@ async function mcpRequest(req, env, auth) {
 async function route(req, env) {
   const u = new URL(req.url),
     mcp = u.pathname === "/mcp";
+  if (u.pathname === "/review" || u.pathname === "/review/")
+    return env.ASSETS.fetch(new URL("/", u).href);
   if (u.pathname === "/tools.json")
     return json(
       catalog(false).map(({ name, description }) => ({ name, description })),

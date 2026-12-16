@@ -251,11 +251,15 @@ add("restore", "Copy a previous revision into a new one.", {
   ...current,
   from: rev,
 });
-add("progress", "Show a short status update on the review page.", {
-  note,
-  percent: ix.max(100).optional(),
-  name: name.optional(),
-});
+add(
+  "progress",
+  "Show progress on the review page. Include name to link the step to that file’s current draft or revision.",
+  {
+    note,
+    percent: ix.max(100).optional(),
+    name: name.optional(),
+  },
+);
 add(
   "review_link",
   "Issue a read-only link to this entire workspace including source files, history and progress. Share only with intended reviewers.",
@@ -271,14 +275,16 @@ add(
 
 add(
   "preview_edit",
-  "Render proposed operations against the current revision without saving. Returns a PNG and change statistics. Use the same arguments with edit and dryRun false to commit, omitting rendering options.",
+  "Render proposed edits as PNG and show a temporary draft on the review page. Set showInReview false for a private preview. Only edit with dryRun false commits a revision.",
   {
     ...preview,
     ...current,
     operations: ops.operations,
+    note: note.optional(),
+    showInReview: bool,
     mode: z.enum(["split", "overlay", "diff", "result"]).default("split"),
   },
-  true,
+  false,
 );
 add(
   "palette",
