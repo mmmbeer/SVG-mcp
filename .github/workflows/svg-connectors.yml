@@ -1,0 +1,56 @@
+name: Refresh Fairway connector snapshot
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/svg-connectors.yml']
+permissions:
+  contents: write
+concurrency: svg-connector-data
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the public OpenAI connector list and publish a data-only snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, datetime, ipaddress, json, os, urllib.request
+          from urllib.error import HTTPError
+          def read(request):
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.loads(response.read(500000))
+          source = 'https://openai.com/chatgpt-connectors.json'
+          data = read(urllib.request.Request(source, headers={'User-Agent': 'FairwaySVG-network-sync/1.0'}))
+          assert 10 <= len(data['prefixes']) <= 5000
+          result = []
+          for entry in data['prefixes']:
+              network = ipaddress.ip_network(entry.get('ipv4Prefix') or entry['ipv6Prefix'], strict=False)
+              assert network.is_global and network.prefixlen >= (16 if network.version == 4 else 32)
+              result.append({f'ipv{network.version}Prefix': str(network)})
+          now = datetime.datetime.now(datetime.timezone.utc)
+          snapshot = json.dumps({'at': int(now.timestamp()*1000), 'prefixes': result})
+          repo = 'https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY']
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Content-Type': 'application/json'}
+          def api(path, payload=None):
+              return read(urllib.request.Request(repo+path, headers=headers, data=None if payload is None else json.dumps(payload).encode()))
+          blob = api('/git/blobs', {'encoding':'utf-8','content':snapshot})
+          tree = api('/git/trees', {'tree':[{'path':'connectors.json','mode':'100644','type':'blob','sha':blob['sha']}]})
+          branch = 'svg-connector-data'
+          try:
+              parents = [api('/git/ref/heads/'+branch)['object']['sha']]
+          except HTTPError as e:
+              if e.code != 404: raise
+              parents = []
+          commit = api('/git/commits', {'tree':tree['sha'], 'parents':parents, 'message':'Validate public ChatGPT connector networks'})
+          if parents:
+              request = urllib.request.Request(repo+'/git/refs/heads/'+branch, method='PATCH', headers=headers, data=json.dumps({'sha':commit['sha'],'force':False}).encode())
+              read(request)
+          else:
+              api('/git/refs', {'ref':'refs/heads/'+branch, 'sha':commit['sha']})
+          print('Refreshed', len(result), 'public networks')
+          PY
