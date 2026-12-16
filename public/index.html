@@ -106,6 +106,7 @@
         </div>
         <div id="history"></div>
         <div class="space"></div>
+        <button hidden id="proof">Compare browser and server rendering</button>
         <button hidden id="all">
           <span data-icon="download"></span>Download all (.zip)
         </button>
@@ -114,6 +115,16 @@
         </div>
       </aside>
     </main>
+    <dialog id="proofDialog" aria-labelledby="proofTitle">
+      <h2 id="proofTitle">Rendering differences</h2>
+      <p id="proofStats"></p>
+      <canvas id="proofDiff"></canvas>
+      <p>
+        Pink marks pixels that differ by more than 8 of 255. Check fonts,
+        transparency and edges.
+      </p>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
     <dialog id="settings">
       <form method="dialog"><button aria-label="Close">×</button></form>
       <h1>Connect an agent</h1>

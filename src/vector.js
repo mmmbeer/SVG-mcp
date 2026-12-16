@@ -1,3 +1,5 @@
+import { finish } from "./finish.js";
+import { typography } from "./fonts.js";
 import { precision } from "./precision.js";
 import { illustration } from "./illustration.js";
 import { identify, protectLocks } from "./revisions.js";
@@ -220,6 +222,18 @@ export function apply(svg, ops) {
       case "text":
         result = edit(m, op);
         break;
+      case "outline_text":
+      case "set_font":
+        result = typography(m, op);
+        break;
+      case "expand_stroke":
+      case "expand_appearance":
+      case "optimize_to_tolerance":
+      case "repair_artifacts":
+      case "reconstruct_shapes":
+        result = finish(m, op);
+        break;
+      case "map_palette":
       case "generate_shading":
       case "create_mask":
       case "manage_transparency":

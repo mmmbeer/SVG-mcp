@@ -620,3 +620,18 @@ button.event span {
 #version {
   overflow-wrap: anywhere;
 }
+
+#proof {
+  padding: 8px;
+  font-size: 13px;
+  margin: 8px 0;
+}
+#proofDialog {
+  max-width: min(88vw, 680px);
+}
+#proofDiff {
+  display: block;
+  max-width: 100%;
+  max-height: 55vh;
+  margin: 0 auto;
+}

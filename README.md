@@ -175,6 +175,57 @@ Review the PNG, dimensions, warnings and each contour’s nick locations and spa
 3. Use `fit_curves` with a sampled error tolerance. Preview `clean_artwork` to check for unwanted removal of duplicate paths, empty groups, redundant nodes or tiny shapes. `quantize_palette` remaps explicit hex and RGB paints. `generate_shading` cuts highlight and shadow bands along closed shapes.
 4. Use `manage_transparency`, `edit_gradient` and `create_mask` for appearance. Creating a mask moves the source into the definitions. `manage_layers` operates on top-level groups. Rename changes the display label and preserves the ID. Unlock a protected layer before editing its contents.
 
+## Quality tools in 2.1
+
+Use `render_high_resolution` for PNGs up to 8,192 pixels on the longest edge. `size` is required. Optional `crop` uses SVG coordinates. Optional `tile` uses integer output pixels in the order x, y, width, height. The response includes the canvas dimensions. Large images render in strips. Request smaller tiles if the compressed output exceeds 4.4 MB. PNG in `export_artwork` accepts the same larger sizes. Other export formats and ordinary previews stay at 1,280 pixels or less.
+
+### Trace a selection
+
+1. Pass a PNG or JPEG as `base64`. Use `region` for an integer rectangle in original pixels. The server crops before sampling, filters with alpha-weighted box averaging and maps paths to the original canvas. The returned `report.sampled` records the actual tracing resolution. Preview dimensions can differ.
+2. Use `preprocess_image` to inspect the input. Choose `auto`, `contrast`, `denoise`, `sharpen` or `none`. Auto estimates contrast and noise and chooses a threshold for ink. Pass the same preprocessing settings to the trace.
+3. For guided extraction, pass `foregroundSeeds` such as `[[80,45],[105,60]]` to `segment_subject`. Optional `backgroundSeeds` replace the default border seeds. Each pixel joins the side with the lowest accumulated edge cost. Inspect the mask and adjust seeds. Pass them to `trace_subject` or `trace_region` to vectorize. Alternatively use `maskBase64` with a grayscale PNG matching the original. White selects and black excludes.
+4. Choose a trace method below. Preview first, then repeat with `dryRun: false` and a new filename. The original raster stays in the workspace and is visible to reviewers. Existing `trace` calls still save immediately.
+
+| Tool | Use |
+| --- | --- |
+| `trace_adaptive` | Automatic preprocessing and color tracing by default. Set `engine` to `color`, `outline` or `centerline`. |
+| `trace_outline` | Trace thresholded pixel boundaries exactly, including holes. Diagonal edges retain pixel steps. |
+| `trace_centerline` | Thin ink into open and closed strokes. Branches split at junctions. Set `strokeWidth` in original pixels. |
+
+Region traces keep native pixels within the processing budget. Use smaller regions for fine detail. The input limit is four megapixels and 1.2 MB. The sampling limit is 4,096 pixels on the long side. Color tracing also limits the processed area to one megapixel and the product of pixels and requested colors to 10 million. The actual palette including alpha has an 18 million pixel-color budget. Guided segmentation accepts 1.5 million processed pixels. Thick ink and highly fragmented shapes can exceed the thinning or contour budgets.
+
+### Optional local subject model
+
+Run U²-Net locally for automatic foreground extraction. Install Python 3 with NumPy, Pillow and ONNX Runtime. Set `U2NETP_PATH` to the [u2netp.onnx model](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx). The helper checks SHA-256 before loading. Model weights are not distributed with this repository. Use the bearer client described above.
+
+```sh
+npm run files -- subject photo.jpg subject.svg preview.png '{"colors":6}'
+npm run files -- subject photo.jpg subject.svg saved.png '{"colors":6,"dryRun":false}'
+npm run files -- render_high_resolution subject.svg large.png '{"size":4096}'
+```
+
+The helper runs inference on the local CPU. It sends both the original and the generated mask to the configured Fairway endpoint for tracing. For a local-only mask, run `python3 scripts/subject.py "$U2NETP_PATH" < photo.jpg > mask.png`. The hosted Worker handles masks and guided selection without downloading a model.
+
+### Refine a saved revision
+
+Use these editing operations individually with a filename and revision or include them in a `transaction`. Changes default to a preview. Review the preview before committing.
+
+| Tools | Behavior |
+| --- | --- |
+| `detect_primitives`, `reconstruct_shapes` | Check closed paths and polygons for axis-aligned rectangles, circles and ellipses. Review candidates and local fit errors before replacing geometry. |
+| `reconstruct_gradient` | Sample a raster rectangle. Compare linear and radial fits, or choose a mode and normalized radial center. Add an unused `id` and target `selector` to the returned gradient operation. High RMSE indicates a poor fit. |
+| `map_palette` | Match explicit RGB and hex paints, inline styles and gradient stops by OKLab distance. Supply up to 256 hex colors. Use `protect` to retain selected colors and `lightnessWeight` to prioritize brightness. |
+| `list_fonts`, `set_font`, `outline_text` | Audit declared faces, select Inter, Lora or Roboto Mono and turn plain text into paths. Use weight 400 or 700 and optional italic. Verify glyphs before saving. Resolve stylesheets, nested spans and text paths separately. |
+| `expand_stroke`, `expand_appearance` | Convert solid strokes into filled contours. Appearance also converts primitives to paths. Resolve dashed strokes, markers, non-scaling strokes, CSS and gradient strokes first. Text, masks and clips remain separate. |
+| `optimize_to_tolerance` | Simplify untransformed paths. Test both directions in user units and include the arc sampling interval in the error bound. Retain candidates only when they reduce nodes and pass. Inspect the report for skipped work. |
+| `detect_artifacts`, `repair_artifacts` | Review duplicates, specks below `minArea` and endpoints within `maxGap`. Explicitly enable `removeDuplicates`, `removeSpecks` or `closeGaps`. Referenced objects are preserved. Keep gap repair off on cut layers with nicks. |
+
+### Check quality
+
+- Run `evaluate_trace` against the saved original. Use the same `region` for a partial trace. The comparison includes any background in that region. Deliberate segmentation, recoloring and simplification may score poorly.
+- Choose **Compare browser and server rendering** in the reviewer on a saved revision. The browser rasterizes the SVG locally and compares it with the Worker PNG. Pink pixels mark differences. Browser font substitution can affect this comparison.
+- For another renderer, call `validate_rendering` with its name in `renderer`, a raw base64 PNG in `referenceBase64` and a matching `size` (default 768). Keep the reference under 3 MB. Both tools report 8×8 block luminance SSIM on white, pixel changes, premultiplied RGBA error, alpha error and exact-position edge F1. The default pass criteria are SSIM of at least 0.98 and at most 1% of pixels differing by more than 8 levels. Tune `minSSIM`, `maxPercentChanged` and `threshold` for the job. Inspect physical dimensions and cut geometry separately.
+
 ## Export
 
 `export_artwork` returns a filename, MIME type, warnings and base64 data. Use `svg`, `optimized_svg`, `png`, `webp`, `pdf`, `eps`, `dxf`, `symbol` or `layers_zip`. Raster size is the longest edge in pixels. Symbols accept `additionalNames` and use separate ID prefixes. Layer archives include top-level objects and shared definitions. Keep reusable assets in defs.
@@ -184,10 +235,10 @@ PDF and EPS preserve supported solid vector shapes. PDF also supports isolated o
 ## Limits and deployment
 
 - The SVG subset includes primitives, paths, groups, simple CSS, text, gradients, masks, patterns, clipping, symbols and local references. Scripts, remote resources, arbitrary CSS, embedded images, animation and filters are unsupported. Validation rejects unsupported markup. Keep source files separately. XML serialization can change formatting.
-- The server uses resvg with Inter. Browser fonts and text layout may differ. Trace results are approximations. Compare them against the source before approval.
-- Each workspace accepts 100 files and roughly 48 MB including revisions. Each request accepts 6 MB, each batch up to 60 files, each SVG 800 KB and 6,000 elements. Trace inputs are limited to 1.2 MB and 4 megapixels. Tracing samples up to 768 pixels on the longest side. Split large jobs into smaller requests.
+- The server uses resvg with Inter, Lora and Roboto Mono. Browser fonts and text layout may differ. Trace results are approximations. Compare them against the source before approval.
+- Each workspace accepts 100 files and roughly 48 MB including revisions. Each request accepts 6 MB, each batch up to 60 files, each SVG 800 KB and 6,000 elements. Trace inputs are limited to 1.2 MB and 4 megapixels. See the quality tools section for per-engine sampling limits. Split large jobs into smaller requests.
 - The Worker limits API traffic to 120 requests per minute per IP at the Cloudflare location. Anyone can create a workspace. Monitor usage and configure account-level controls as appropriate.
-- Node 24, npm and Wrangler. Run `npm ci`, `npm test`, then `npm run dev`. In a second terminal run `npm run smoke:anonymous`, `npm run smoke` and `node scripts/studio.js` against the local Worker. Supply the full MCP URL as a script argument to test a deployed endpoint using a disposable workspace.
+- Node 24, npm and Wrangler. Run `npm ci`, `npm test`, then `npm run dev`. In a second terminal run `npm run smoke:anonymous`, `npm run smoke`, `node scripts/studio.js` and `node scripts/quality.js` against the local Worker. Supply the full MCP URL as a script argument to test a deployed endpoint using a disposable workspace.
 - Cloudflare Workers Builds runs the tests and deploys main with `npx wrangler deploy`. Static assets, a rate limiter, the custom domain and SQLite-backed Durable Objects are configured in `wrangler.jsonc`. Change the domain and rate-limit namespace before deploying a fork.
 
-The vector engine uses Clipper, Paper.js, svgpath and svg-path-properties. ImageTracerJS provides tracing. resvg renders PNG previews. jSquash encodes WebP. Inter is distributed under the SIL Open Font License. See the pinned dependencies for license notices.
+The vector engine uses Clipper, Paper.js, svgpath and svg-path-properties. ImageTracerJS provides tracing. resvg renders PNG previews. jSquash encodes WebP. Inter, Lora and Roboto Mono are distributed under the SIL Open Font License. See the pinned dependencies for license notices.

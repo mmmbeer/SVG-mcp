@@ -1,6 +1,7 @@
 import { zipSync, zlibSync } from "fflate";
 import paper from "paper/dist/paper-core.js";
 import { parse, serialize, check } from "./svg.js";
+import { proof } from "./proof.js";
 import { frame, render } from "./images.js";
 import { shapes, unit, scale, create } from "./contours.js";
 import { rgb } from "./illustration.js";
@@ -475,6 +476,10 @@ export function exportArtwork(store, o, encoder) {
     m = parse(row.svg),
     warnings = [];
   let data, ids;
+  check(
+    o.format === "png" || !o.size || o.size <= 1280,
+    "Only PNG export supports sizes above 1280",
+  );
   switch (o.format) {
     case "svg":
       data = row.svg;
@@ -499,7 +504,7 @@ export function exportArtwork(store, o, encoder) {
       data = print(row, m, o, warnings);
       break;
     case "png":
-      data = render(row, o).png;
+      data = o.size > 1280 ? proof(row, o).png : render(row, o).png;
       break;
     case "webp":
       data = encoder(frame(row, o.size ?? 768), o.quality ?? 90);

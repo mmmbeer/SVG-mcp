@@ -151,7 +151,7 @@ export function parse(source) {
     }
     if (tag === "text")
       warnings.add(
-        "Server previews use Inter. Outline text for exact typography",
+        "Check server font coverage with list_fonts. Outline text for exact typography",
       );
     if (el.hasAttribute("transform"))
       warnings.add("Measurements use local coordinates before transforms");

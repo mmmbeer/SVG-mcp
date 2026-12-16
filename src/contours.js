@@ -33,7 +33,7 @@ export function physical(m, box, u, units) {
   });
   return { width: w / u, height: h / u, units, unitsPerInch: u * unit[units] };
 }
-function inherited(el, key) {
+export function inherited(el, key) {
   for (let e = el; e?.tagName; e = e.parentNode) {
     const s = e
       .getAttribute("style")
@@ -102,12 +102,12 @@ export function bounds(paths) {
   const b = paths.map((p) => p.bounds).reduce((a, b) => a.unite(b));
   return [b.x, b.y, b.width, b.height];
 }
-const S = 100000;
-function integer(n) {
+export const S = 100000;
+export function integer(n) {
   check(Math.abs(n) < 1e8, "Geometry exceeds coordinate range");
   return Math.round(n * S);
 }
-function combine(paths, even = false) {
+export function combine(paths, even = false) {
   const c = new C.Clipper(),
     out = [];
   c.AddPaths(paths, C.PolyType.ptSubject, true);
@@ -115,7 +115,7 @@ function combine(paths, even = false) {
   c.Execute(C.ClipType.ctUnion, out, rule, rule);
   return out;
 }
-function expand(
+export function expand(
   polys,
   delta,
   join,
@@ -212,7 +212,7 @@ function silhouette(items, o, tol, warnings) {
   check(merged.length, "No visible filled or stroked geometry");
   return merged;
 }
-function fromPoly(polys) {
+export function fromPoly(polys) {
   check(
     polys.length && polys.length <= 2000,
     "Offset collapsed the shape or generated too many contours",
