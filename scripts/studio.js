@@ -1,6 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { randomBytes, createHash } from "node:crypto";
+import {
+  generatePairing,
+  fingerprint as keyFingerprint,
+  signApproval,
+} from "../public/pairing.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const url = new URL(process.argv[2] ?? "http://127.0.0.1:8787/mcp");
@@ -24,25 +28,23 @@ async function call(name, args, session = "first", fail = false) {
 }
 const { workspaceKey, reviewUrl } = await call("create_workspace", {});
 const workspaceId = new URL(reviewUrl).hash.split("=")[1],
-  secret = randomBytes(32).toString("hex"),
-  fingerprint = createHash("sha256").update(secret).digest("hex");
+  pair = await generatePairing(),
+  fingerprint = await keyFingerprint(pair.publicKey);
 await call("pair_browser", { workspaceKey, fingerprint });
 const pending = await call("resume_workspace", { workspaceId }, "next");
 const resumed = { workspaceKey: pending.workspaceKey };
 await call("workspace", resumed, "next", true);
-const approve = (secret) =>
+const approve = async (key) =>
   fetch(new URL("/api/approve", url), {
     method: "POST",
     headers: { Origin: url.origin, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      secret,
-      workspaceId,
-      challenge: pending.approvalCode,
-    }),
+    body: JSON.stringify(
+      await signApproval(key, workspaceId, pending.approvalCode),
+    ),
   });
-assert.equal((await approve("0".repeat(64))).status, 403);
-assert.equal((await approve(secret)).status, 200);
-assert.equal((await approve(secret)).status, 403);
+assert.equal((await approve(await generatePairing())).status, 403);
+assert.equal((await approve(pair)).status, 200);
+assert.equal((await approve(pair)).status, 403);
 await call("workspace", resumed, "next");
 await call("workspace", resumed, "wrong", true);
 await call("pair_browser", { ...resumed, fingerprint }, "next", true);

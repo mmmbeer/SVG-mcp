@@ -1,3 +1,4 @@
+import { approvePairing, openPairing, fingerprint } from "./pairing.js";
 import { fidelity } from "./fidelity.js";
 import {
   reviewRows,
@@ -591,45 +592,38 @@ else {
 
 if (/^view_[a-f0-9]{64}$/.test(review)) {
   $("pairing").hidden = false;
-  const hex = (bytes) =>
-    Array.from(new Uint8Array(bytes), (b) =>
-      b.toString(16).padStart(2, "0"),
-    ).join("");
-  const storageKey = "pair-" + review;
+  let pair;
+  const copy = $("copyFingerprint"),
+    approve = $("approve"),
+    status = $("pairStatus");
+  copy.disabled = approve.disabled = true;
   $("pairing").ontoggle = async () => {
-    if (!$("pairing").open) return;
-    let secret = localStorage.getItem(storageKey);
-    if (!secret) {
-      secret = hex(crypto.getRandomValues(new Uint8Array(32)));
-      localStorage.setItem(storageKey, secret);
+    if (!$("pairing").open || pair) return;
+    try {
+      const saved = await openPairing(review);
+      $("fingerprint").value = await fingerprint(saved.publicKey);
+      pair = saved;
+      status.textContent = "";
+      copy.disabled = approve.disabled = false;
+    } catch {
+      status.textContent =
+        "Pairing needs secure browser storage. Allow site data and reopen this panel.";
     }
-    $("fingerprint").value = hex(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)),
-    );
   };
-  $("copyFingerprint").onclick = () =>
-    navigator.clipboard.writeText($("fingerprint").value);
-  $("approve").onclick = async () => {
+  copy.onclick = () => navigator.clipboard.writeText($("fingerprint").value);
+  approve.onclick = async () => {
     const challenge = $("challenge").value.trim();
     if (!/^\d{13}-[0-9a-f]{32}$/.test(challenge))
-      return ($("pairStatus").textContent =
-        "Enter a valid code from the new chat.");
+      return (status.textContent = "Enter a valid code from the new chat.");
+    approve.disabled = true;
     try {
-      const r = await fetch("/api/approve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId: review,
-          secret: localStorage.getItem(storageKey),
-          challenge,
-        }),
-      });
-      $("pairStatus").textContent = r.ok
-        ? "Approved. Return to the new chat to continue."
-        : (await r.json()).error;
-      if (r.ok) $("challenge").value = "";
-    } catch {
-      $("pairStatus").textContent = "Could not reach the server.";
+      await approvePairing(pair, review, challenge);
+      status.textContent = "Approved. Return to the new chat to continue.";
+      $("challenge").value = "";
+    } catch (error) {
+      status.textContent = error.message || "Could not approve this request.";
+    } finally {
+      approve.disabled = false;
     }
   };
 }

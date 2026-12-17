@@ -1,6 +1,6 @@
+import { transformPath } from "./transforms.js";
 import C from "clipper-lib";
 import paper from "paper/dist/paper-core.js";
-import svgpath from "svgpath";
 import { asPath } from "./paths.js";
 import { check, geometry, select, setAttrs } from "./svg.js";
 
@@ -73,15 +73,12 @@ export function shapes(m, selector = "svg", warnings = []) {
     check(!clip, "Flatten masks and clipping before geometry operations");
     let p = asPath(e);
     if (transforms.length) {
-      const value = transforms.join(" ");
-      check(
-        /^(?:\s*(?:matrix|translate|rotate|scale|skew[XY])\s*\([\d.,+ eE-]+\)\s*)+$/.test(
-          value,
-        ),
-        "Invalid geometry transform",
-      );
       p = paper.PathItem.create(
-        svgpath(p.getPathData(null, 10)).transform(value).toString(),
+        transformPath(
+          p.getPathData(null, 10),
+          transforms.join(" "),
+          "Invalid geometry transform",
+        ).toString(),
       );
     }
     for (const path of p.children ?? [p])
