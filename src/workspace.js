@@ -18,7 +18,15 @@ import { inlineArchive, streamArchive } from "./archive.js";
 import { paints, check, parse, inspect } from "./svg.js";
 import { measure, apply } from "./vector.js";
 import { render, trace, segment } from "./images.js";
-import { tools } from "./schemas.js";
+import { tools, actions } from "./schemas.js";
+import { describe } from "./capabilities.js";
+import {
+  analyze,
+  inspection,
+  runChecks,
+  variantPreview,
+} from "./inspection.js";
+import { expandSteps, recipe } from "./recipes.js";
 
 // Inline legacy values start with XML. New references stay inside this workspace.
 const payloadKey = (svg) =>
@@ -46,6 +54,9 @@ function operationSummary(results, detail) {
 export class Store {
   constructor(sql) {
     this.sql = sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS recipes(id TEXT PRIMARY KEY,steps TEXT NOT NULL)",
+    );
     sql.exec(
       "CREATE TABLE IF NOT EXISTS art(name TEXT,revision INTEGER,svg TEXT,note TEXT,created INTEGER,PRIMARY KEY(name,revision));CREATE TABLE IF NOT EXISTS originals(name TEXT PRIMARY KEY,source BLOB);CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,note TEXT,name TEXT,percent INTEGER,created INTEGER)",
     );
@@ -288,6 +299,11 @@ export class Store {
     // Repeat inside the transaction after the asynchronous quota reservation.
     return this.checkRevision(a, this.get(a.name));
   }
+  prepare(a) {
+    if (a.operations?.some((op) => op.action === "apply_recipe"))
+      a.operations = expandSteps(this, a.operations);
+    return a;
+  }
   preflight(tool, a) {
     if (tool === "batch_edit") {
       check(
@@ -415,10 +431,18 @@ export class Store {
   }
   execute(tool, input, link) {
     check(Object.hasOwn(tools, tool), "Unknown tool");
-    return this.executeValidated(tool, tools[tool].schema.parse(input), link);
+    return this.executeValidated(
+      tool,
+      this.prepare(tools[tool].schema.parse(input)),
+      link,
+    );
   }
   executeValidated(tool, a, link) {
     const { name, revision, note } = a;
+    const context = (file) => ({
+      get: (ref) => this.get(ref.name, ref.revision).svg,
+      original: () => this.original(file),
+    });
     if (tools[tool].query)
       return precision(parse(this.get(name, revision).svg), {
         ...a,
@@ -426,10 +450,94 @@ export class Store {
       });
     if (tools[tool].feature || tool === "transaction") {
       const original = this.current(a);
+      const verify = (svg) => {
+        if (!a.checks) return;
+        const report = runChecks(svg, original.svg, a.checks, a.proofSize);
+        if (!report.passed && !a.dryRun) {
+          const error = Error("Appearance or preservation checks failed");
+          error.details = { code: "CHECK_FAILED", report };
+          throw error;
+        }
+        return report;
+      };
+      if (a.saveRecipe) {
+        check(
+          !a.showInReview && !a.variants,
+          "Save recipes in a private transaction",
+        );
+        check(
+          !this.rows("SELECT 1 FROM recipes WHERE id=?", a.saveRecipe).length,
+          "Recipe already exists",
+        );
+        check(
+          this.rows("SELECT count(*) AS n FROM recipes")[0].n < 200,
+          "Workspace recipe limit",
+        );
+        check(
+          Buffer.byteLength(JSON.stringify(a.operations)) <= 32000,
+          "Recipe exceeds 32 KB",
+        );
+      }
+      if (a.variants) {
+        check(!a.showInReview, "Preview variants privately");
+        check(
+          new Set(a.variants.map((v) => v.name)).size === a.variants.length,
+          "Duplicate variant",
+        );
+        check(
+          this.rows("SELECT count(*) AS n FROM heads")[0].n +
+            a.variants.length <=
+            100,
+          "Workspace file limit",
+        );
+        const variants = a.variants.map((v) => {
+          check(
+            !this.rows(
+              "SELECT 1 FROM heads WHERE name=? UNION ALL SELECT 1 FROM drafts WHERE name=? LIMIT 1",
+              v.name,
+              v.name,
+            ).length,
+            "Variant already exists: " + v.name,
+          );
+          const { svg, stats } = apply(
+            original.svg,
+            expandSteps(this, a.operations, v.bindings),
+            true,
+            context(name),
+          );
+          return { name: v.name, svg, stats, checks: verify(svg) };
+        });
+        const preview = variantPreview(variants, a.size);
+        const files = variants.map(({ name, svg, ...info }) => ({
+          ...info,
+          ...(a.dryRun
+            ? { name }
+            : this.save(
+                name,
+                1,
+                svg,
+                note ?? "Generated variant",
+                undefined,
+                true,
+              )),
+        }));
+        return {
+          files,
+          dryRun: a.dryRun,
+
+          ...preview,
+        };
+      }
       const { svg, results, stats } = apply(
         original.svg,
         a.operations ?? [{ ...a, action: tool }],
         true,
+        context(name),
+      );
+      const checks = verify(svg);
+      check(
+        !a.showInReview || checks?.passed !== false,
+        "Cannot share a failing draft",
       );
       const image = render({ svg }, a);
       const meta =
@@ -451,9 +559,17 @@ export class Store {
               : {}),
           }
         : this.save(name, revision + 1, svg, note ?? tool, undefined, true);
+      if (a.saveRecipe && !a.dryRun)
+        this.sql.exec(
+          "INSERT INTO recipes VALUES (?,?)",
+          a.saveRecipe,
+          JSON.stringify(a.operations),
+        );
       return {
         ...saved,
         ...meta,
+        ...(checks ? { checks } : {}),
+        ...(a.saveRecipe && !a.dryRun ? { recipe: a.saveRecipe } : {}),
         warnings: [
           ...new Set([...(saved.warnings ?? []), ...(meta.warnings ?? [])]),
         ],
@@ -464,6 +580,15 @@ export class Store {
     }
     switch (tool) {
       case "workspace":
+        if (a.recipe)
+          return { recipe: a.recipe, operations: recipe(this, a.recipe) };
+        if (a.capabilities || a.operation || a.search !== undefined)
+          return {
+            capabilities: describe(actions, tools, a),
+            recipes: this.rows("SELECT id FROM recipes ORDER BY id").map(
+              (r) => r.id,
+            ),
+          };
         return this.state(a.eventLimit);
       case "review_link":
         return {
@@ -611,6 +736,19 @@ export class Store {
         return this.get(name, revision);
       case "inspect": {
         const row = this.get(name, revision);
+        if (
+          a.selector ||
+          a.analysis ||
+          a.checks ||
+          a.inside ||
+          a.region ||
+          a.paint
+        )
+          return analyze(
+            row,
+            a,
+            a.beforeRevision ? this.get(name, a.beforeRevision).svg : undefined,
+          );
         const page = inspect(row.svg, a.offset, a.limit);
         const next = (a.offset ?? 0) + page.elements.length;
         return {
@@ -770,7 +908,12 @@ export class Store {
         );
         const rows = files.map((f) => {
           const row = this.current(f);
-          const { svg, results } = apply(row.svg, a.operations, true);
+          const { svg, results } = apply(
+            row.svg,
+            a.operations,
+            true,
+            context(f.name),
+          );
           const changed = row.svg !== svg;
           const result =
             a.dryRun || !changed
@@ -808,7 +951,12 @@ export class Store {
       }
       case "preview_edit": {
         const original = this.current(a);
-        const { svg, results, stats } = apply(original.svg, a.operations, true);
+        const { svg, results, stats } = apply(
+          original.svg,
+          a.operations,
+          true,
+          context(name),
+        );
         const image = render({ svg }, a, a.mode === "result" ? null : original);
         const shared =
           a.showInReview === false
@@ -830,6 +978,7 @@ export class Store {
       case "palette":
         return paints(parse(this.get(name, revision).svg));
       case "render":
+        if (a.view) return inspection(this.get(name, revision), a);
         return render(this.get(name, revision), a);
       case "compare": {
         const row = this.get(name, revision);

@@ -24,6 +24,14 @@ function optimized(m) {
     Array.from(serialize(m.root).matchAll(/#(fw-[\w.-]+)/g), (x) => x[1]),
   );
   for (const el of m.nodes) {
+    // The evaluated paths and paint attributes already stand on their own.
+    for (const a of Array.from(el.attributes))
+      if (
+        /^data-fw-(source$|effects$|constraints$|style$|paint-|appearance$|master$)/.test(
+          a.name,
+        )
+      )
+        el.removeAttribute(a.name);
     const id = el.getAttribute("id");
     if (
       /^fw-(?:legacy-\d+|[a-f0-9]{8}-[a-f0-9]{4})$/.test(id) &&

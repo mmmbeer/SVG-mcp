@@ -5,6 +5,7 @@ An agent edits vector artwork over MCP. A reviewer watches progress, checks revi
 - [Open the reviewer](https://svg.fairway3games.com)
 - Streamable HTTP endpoint `https://svg.fairway3games.com/mcp`
 - [Browse tool descriptions](https://svg.fairway3games.com/tools.json)
+- [Discover advanced operations and check a proposed edit](ADVANCED.md)
 
 ## Connect through ChatGPT
 

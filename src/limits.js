@@ -43,6 +43,13 @@ export const limits = {
   export: [5, 30, 100],
 };
 function operationCost(action) {
+  if (action === "shape_builder" || action === "refine_region") return 25;
+  if (
+    /^apply_|^manage_(styles|appearance|symbols)|^warp_geometry|^variable_width|^edit_curve/.test(
+      action,
+    )
+  )
+    return 10;
   if (action === "boolean") return 10;
   return /offset|silhouette|nicks|intersections|fit_curves|expand_|nest_artwork|outline_text/.test(
     action,
@@ -76,11 +83,27 @@ export function price(name, args = {}, read = false, documents = []) {
       0,
     );
     const work =
-      Math.max(3, operations) * (args.files?.length || 1) + complexity;
+      (Math.max(3, operations) + 20 * (args.checks?.length ?? 0)) *
+        (args.files?.length || args.variants?.length || 1) +
+      complexity;
     if (name === "preview_edit" || name === "transaction")
-      return [name === "preview_edit" ? "render" : "edit", work + renderCost];
+      return [
+        name === "preview_edit" ? "render" : "edit",
+        work + renderCost * (args.variants?.length || 1),
+      ];
     return [name === "batch_edit" ? "batch" : "edit", work];
   }
+  if (name === "inspect" && (args.analysis || args.checks))
+    return [
+      "render",
+      20 * (args.checks?.length ?? 0) +
+        (args.analysis === "visibility" ? 50 : 15),
+    ];
+  if (name === "render" && args.view)
+    return [
+      "render",
+      args.view === "overlap" ? 50 : args.view === "contact_sheet" ? 30 : 15,
+    ];
   if (name.startsWith("trace") || name === "reconstruct_gradient")
     return ["trace", 25];
   if (name === "render_high_resolution" || pixels > 2048) {
