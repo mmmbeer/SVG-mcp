@@ -1,3 +1,9 @@
+import {
+  curve,
+  algorithm,
+  approvalMessage,
+  fingerprint as keyFingerprint,
+} from "../public/pairing.js";
 import { tools } from "./schemas.js";
 
 const oauth = [{ type: "oauth2", scopes: ["svg"] }];
@@ -119,7 +125,7 @@ export function credential(header, mcp) {
 }
 
 // A challenge identifies a fresh agent session. It cannot be used as a key.
-// The browser retains the random preimage of the enrolled fingerprint.
+// The browser signs the challenge with its workspace-specific private key.
 export const resumePattern = /^rs_([a-f0-9]{64})_(\d{13})_([A-Za-z0-9_-]{43})$/;
 export async function session(key, meta) {
   const match = resumePattern.exec(key);
@@ -137,6 +143,60 @@ export async function session(key, meta) {
       ),
   };
 }
+// Verify before opening the storage transaction. Only the transaction can
+// check the current enrollment, apply a legacy upgrade and consume the code.
+export async function verifyApproval({
+  workspaceId,
+  challenge,
+  publicKey,
+  signature,
+  legacy,
+}) {
+  if (
+    ![workspaceId, challenge, publicKey, signature].every(
+      (v) => typeof v === "string",
+    ) ||
+    !/^view_[a-f0-9]{64}$/.test(workspaceId) ||
+    !/^\d{13}-[a-f0-9]{32}$/.test(challenge) ||
+    !/^04[a-f0-9]{128}$/.test(publicKey) ||
+    !/^[a-f0-9]{128}$/.test(signature) ||
+    (legacy !== undefined &&
+      (typeof legacy !== "string" || !/^[a-f0-9]{64}$/.test(legacy)))
+  )
+    throw Error("Invalid approval");
+  const key = await crypto.subtle.importKey(
+    "raw",
+    Buffer.from(publicKey, "hex"),
+    curve,
+    false,
+    ["verify"],
+  );
+  if (
+    !(await crypto.subtle.verify(
+      algorithm,
+      key,
+      Buffer.from(signature, "hex"),
+      approvalMessage(workspaceId, challenge),
+    ))
+  )
+    throw Error("Invalid signature");
+  return {
+    challenge,
+    fingerprint: await keyFingerprint(publicKey),
+    previous: legacy ? await hash(legacy) : undefined,
+  };
+}
+
+export function grantApproval(
+  state,
+  { challenge, fingerprint, previous },
+  now = Date.now(),
+) {
+  if (previous && state?.fingerprint === previous)
+    state = { ...state, fingerprint };
+  return approve(state, fingerprint, challenge, now);
+}
+
 export function approve(state, fingerprint, challenge, now = Date.now()) {
   if (
     !state ||
