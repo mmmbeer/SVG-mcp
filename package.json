@@ -1,6 +1,7 @@
 {
   "name": "svg-mcp",
   "version": "1.0.0",
+  "license": "MIT",
   "directories": {
     "test": "test"
   },
