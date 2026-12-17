@@ -388,3 +388,85 @@ test("in-place nicks remove the original unbroken path and retain its identifier
     0.96,
   );
 });
+
+test("shared previews promote validated bytes once and private previews stay private", (t) => {
+  const s = store(box);
+  const paint = {
+    action: "set",
+    selector: "#r",
+    attributes: { fill: "#123456" },
+  };
+  const args = { ...a, operations: [paint] };
+  const hidden = s.execute("preview_edit", { ...args, showInReview: false });
+  assert.equal(hidden.commit, undefined);
+  assert.equal(s.drafts(name).length, 0);
+  const first = s.execute("preview_edit", args);
+  const again = s.execute("preview_edit", { ...args, size: 128 });
+  assert.equal(again.draft, first.draft);
+  assert.equal(s.drafts(name).length, 1);
+  assert.deepEqual(first.commit, {
+    tool: "commit_draft",
+    arguments: { ...f, draft: first.draft },
+  });
+  const svg = s.draft(name, first.draft);
+  const spy = t.mock.method(s, "body");
+  const result = s.execute(first.commit.tool, first.commit.arguments);
+  assert.equal(spy.mock.callCount(), 0);
+  assert.equal(result.revision, 2);
+  assert.equal(s.get(name).svg, svg);
+  assert.equal(s.metadata(name).bytes, Buffer.byteLength(svg));
+  assert.equal(s.metadata(name).elements, parse(svg).nodes.length);
+  assert.throws(
+    () => s.execute(first.commit.tool, first.commit.arguments),
+    /Stale/,
+  );
+  const next = { ...args, revision: 2 };
+  const proposed = s.execute("transaction", { ...next, showInReview: true });
+  const saved = s.execute("commit_draft", proposed.commit.arguments);
+  assert.equal(saved.changed, false);
+  assert.equal(
+    s.execute("transaction", { ...next, dryRun: false }).revision,
+    2,
+  );
+  assert.equal(s.history(name).length, 2);
+});
+
+test("a repeated raw upload preserves generated identifiers and checkpoints", () => {
+  const s = store(box);
+  const svg = canvas + circle + "</svg>";
+  const result = s.execute("replace_svg", { ...f, svg });
+  assert.equal(result.revision, 2);
+  const previous = s.get(name);
+  s.execute("checkpoint", { name, revision: 2, label: "Print" });
+  assert.equal(
+    s.execute("replace_svg", { name, revision: 2, svg }).changed,
+    false,
+  );
+  assert.equal(
+    s.execute("restore", { name, revision: 2, from: 2 }).changed,
+    false,
+  );
+  assert.deepEqual(s.get(name), previous);
+  assert.equal(s.history(name)[0].checkpoint, "Print");
+});
+
+test("large edit results are compact with explicit access to full details", () => {
+  const s = store(box);
+  const operations = Array.from({ length: 30 }, () => ({
+    action: "set",
+    selector: "#r",
+    attributes: { fill: "#abcdef" },
+  }));
+  const result = (detail) =>
+    s.execute("edit", { ...f, operations, detail }).files[0];
+  assert.equal(result().resultsOmitted, true);
+  assert.equal(result("summary").operationCount, 30);
+  assert.equal(result("full").results.length, 30);
+  const page = s.execute("inspect", { name, limit: 1 });
+  assert.equal(page.revision, 1);
+  assert.equal(page.nextOffset, 1);
+  assert.equal(
+    s.execute("inspect", { name, offset: page.nextOffset }).nextOffset,
+    undefined,
+  );
+});

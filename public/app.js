@@ -1,5 +1,13 @@
 import { fidelity } from "./fidelity.js";
-import { reviewRows, target, label, prior, asset } from "./review.js";
+import {
+  reviewRows,
+  target,
+  label,
+  prior,
+  asset,
+  mergeState,
+  watchReview,
+} from "./review.js";
 
 const $ = (id) => document.getElementById(id);
 const icons = {
@@ -36,7 +44,8 @@ let mode = "preview",
   baseline = 0,
   latest = 0,
   sample = true,
-  stamp = "",
+  cursor = null,
+  historyPage = null,
   serial = 0,
   notice;
 function toast(text) {
@@ -270,7 +279,12 @@ async function thumbnail(row, item) {
 function history() {
   $("versionsTitle").textContent = selectedStep ? "At this step" : "Versions";
   $("count").textContent =
-    items.length + (items.length === 1 ? " version" : " versions");
+    items.length +
+    (historyPage?.nextBefore
+      ? "+ versions"
+      : items.length === 1
+        ? " version"
+        : " versions");
   $("resume").hidden = !selectedStep;
   $("resume").textContent = sample ? "All versions" : "Back to live";
   $("history").replaceChildren();
@@ -299,9 +313,25 @@ function history() {
     $("history").append(row);
     if (index < 4 || i.blob || i.revision === version) thumbnail(row, i);
   }
-  if (items.length > visibleCount) {
+  if (items.length > visibleCount || historyPage?.nextBefore) {
     const more = make("button", "Show earlier versions");
-    more.onclick = () => {
+    more.onclick = async () => {
+      if (historyPage?.nextBefore && items.length < visibleCount + 15) {
+        const request = serial;
+        more.disabled = true;
+        try {
+          const page = await fetchHistory(active, historyPage.nextBefore);
+          if (request !== serial) return;
+          historyPage = {
+            ...historyPage,
+            history: [...historyPage.history, ...page.history],
+            nextBefore: page.nextBefore,
+          };
+          items = reviewRows(historyPage, selectedStep, active, active, items);
+        } finally {
+          more.disabled = false;
+        }
+      }
       visibleCount += 15;
       history();
       display();
@@ -361,9 +391,14 @@ $("resume").onclick = () => {
   if (sample) return example();
   return load(currentFile().name);
 };
+async function fetchHistory(name, before) {
+  const query = new URLSearchParams({ name, limit: 15 });
+  if (before) query.set("before", before);
+  return (await api("history?" + query)).json();
+}
 async function load(name, demo = false, step = null) {
   const request = ++serial;
-  const path = "name=" + encodeURIComponent(name);
+  let details = null;
   const rows = [];
   if (demo) {
     const svg = await (await fetch("/alpine.svg")).text();
@@ -390,7 +425,7 @@ async function load(name, demo = false, step = null) {
         note: ["Final palette", "Foreground detail", "Base shapes"][i],
       });
   } else {
-    const details = await (await api("history?" + path)).json();
+    details = await fetchHistory(name, step ? step.revision + 1 : undefined);
     if (request !== serial) return;
     rows.push(
       ...reviewRows(details, step, name, sample ? null : active, items),
@@ -409,6 +444,7 @@ async function load(name, demo = false, step = null) {
   if (request !== serial) return;
   for (const i of items)
     if (i.url && !rows.includes(i)) URL.revokeObjectURL(i.url);
+  historyPage = details;
   selectedStep = step;
   active = name;
   sample = demo;
@@ -457,15 +493,14 @@ async function example() {
   };
   await load("alpine.svg", true);
 }
-let busy = false,
-  retryAt = 0;
+let retryAt = 0;
 async function refresh() {
-  if (Date.now() < retryAt || busy || document.hidden || !token) return;
-  busy = true;
   try {
-    const state = await (await api("state")).json();
-    const key = JSON.stringify(state);
-    if (stamp === key) return;
+    const response = await api(
+      cursor == null ? "state" : "state?since=" + cursor,
+    );
+    if (response.status === 204) return false;
+    const state = mergeState(latestState, await response.json());
     latestState = state;
     const { files } = state;
     $("hint").textContent =
@@ -499,18 +534,18 @@ async function refresh() {
       : state.events.length
         ? "Working"
         : "Waiting";
-    stamp = key;
+    cursor = state.cursor;
+    return true;
   } catch (e) {
     $("status").textContent = "Offline";
-    stamp = "";
+    cursor = null;
     if (!items.length)
       waiting(
         "Unable to open workspace",
         "Check the full review link. Retrying automatically.",
       );
     toast(e.message);
-  } finally {
-    busy = false;
+    return false;
   }
 }
 $("files").onchange = () => {
@@ -546,9 +581,12 @@ if (review !== null && !/^view_[0-9a-f]{64}$/.test(review)) {
   $("hint").textContent = "Ask your agent for the full review link.";
 } else if (!token) await example();
 else {
-  await refresh();
-  setInterval(refresh, 3000);
-  document.addEventListener("visibilitychange", refresh);
+  await watchReview(
+    token,
+    refresh,
+    () => cursor,
+    () => retryAt,
+  );
 }
 
 if (/^view_[a-f0-9]{64}$/.test(review)) {

@@ -296,5 +296,9 @@ export function apply(svg, ops, canonicalInput = false) {
     Buffer.byteLength(svg) <= 800000,
     "SVG with identifiers exceeds 800 KB",
   );
-  return { svg, results };
+  return {
+    svg,
+    results,
+    stats: { elements: m.nodes.length, warnings: m.warnings },
+  };
 }

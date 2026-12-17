@@ -384,6 +384,10 @@ const preview = {
     .describe("viewBox x y width height"),
 };
 const ops = {
+  detail: z
+    .enum(["summary", "full"])
+    .optional()
+    .describe("Defaults to summary for large result lists"),
   operations: z.array(actions).min(1).max(60),
   dryRun: z.boolean().default(true),
   note: note.optional(),
@@ -431,7 +435,10 @@ const operationInput = operationDescriptor();
 export const tools = {};
 function add(name, description, shape, readOnly = false) {
   const schema = z.strictObject(shape);
-  const inputSchema = z.toJSONSchema(schema, { target: "draft-2020-12" });
+  const inputSchema = z.toJSONSchema(schema, {
+    target: "draft-2020-12",
+    io: "input",
+  });
   if (inputSchema.properties.operations)
     inputSchema.properties.operations.items = operationInput;
   delete inputSchema.$schema;
@@ -452,7 +459,7 @@ function add(name, description, shape, readOnly = false) {
 add(
   "workspace",
   "List artwork, revisions and recent progress. All documents in this workspace are private to the key and any review link you issue.",
-  {},
+  { eventLimit: ix.max(100).default(8) },
   true,
 );
 add(
@@ -487,7 +494,7 @@ add(
 add(
   "inspect",
   "List element indices, attributes, scale, path lengths, warnings and endpoints.",
-  { ...target, offset: ix.optional(), limit: rev.max(200).optional() },
+  { ...target, offset: ix.optional(), limit: rev.max(200).default(20) },
   true,
 );
 add(
@@ -540,7 +547,12 @@ add(
   },
   true,
 );
-add("history", "List saved revisions and summaries.", { name }, true);
+add(
+  "history",
+  "List revisions newest first. Pass nextBefore as before to continue.",
+  { name, before: rev.optional(), limit: rev.max(100).default(20) },
+  true,
+);
 add("restore", "Copy a previous revision into a new one.", {
   ...current,
   from: rev,
@@ -569,11 +581,12 @@ add(
 
 add(
   "preview_edit",
-  "Render proposed edits as PNG and show a temporary draft on the review page. Set showInReview false for a private preview. Only edit with dryRun false commits a revision.",
+  "Render proposed edits as PNG and show a temporary draft on the review page. Set showInReview false for a private preview. Use commit_draft to save the exact shared preview.",
   {
     ...preview,
     ...current,
     operations: ops.operations,
+    detail: ops.detail,
     note: note.optional(),
     showInReview: bool,
     mode: z.enum(["split", "overlay", "diff", "result"]).default("split"),

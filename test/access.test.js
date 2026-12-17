@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { credential, newKey, project, catalog, hash } from "../src/access.js";
+import {
+  containsCredential,
+  credential,
+  newKey,
+  project,
+  catalog,
+  hash,
+} from "../src/access.js";
 test("discovery has no shared project and preserves bearer tool inputs", () => {
   const listed = catalog(false);
   for (const t of listed) {
@@ -9,6 +16,11 @@ test("discovery has no shared project and preserves bearer tool inputs", () => {
       assert(t.inputSchema.required.includes("workspaceKey"));
   }
   assert(!JSON.stringify(catalog(true)).includes("workspaceKey"));
+  for (const name of ["workspace", "history", "inspect"]) {
+    const { inputSchema } = listed.find((t) => t.name === name);
+    assert(!inputSchema.required.includes("limit"));
+    assert(!inputSchema.required.includes("eventLimit"));
+  }
 });
 test("client hints cannot substitute for project keys", async () => {
   const key = newKey(),
@@ -29,4 +41,25 @@ test("workspace credentials cannot authorize MCP", () => {
   assert.equal(credential(null, false), null);
   for (const h of ["", "Bearer ", "Basic bad"])
     assert.equal(credential(h, true), null);
+});
+
+test("credential checks cover nested keys, strings and arrays", () => {
+  const key = "ws_" + "a".repeat(43),
+    other = "rs_" + "b".repeat(64) + "_1234567890123_" + "c".repeat(43);
+  assert.ok(
+    containsCredential({ files: [{ svg: "<svg>" + key + "</svg>" }] }, key),
+  );
+  assert.ok(
+    containsCredential(
+      { operations: [{ attributes: { [other]: "value" } }] },
+      key,
+    ),
+  );
+  assert.equal(
+    containsCredential(
+      { name: "file.svg", values: [null, false, 5, "safe"] },
+      key,
+    ),
+    false,
+  );
 });

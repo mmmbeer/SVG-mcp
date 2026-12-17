@@ -47,6 +47,7 @@ import { Store } from "./workspace.js";
 import { tools } from "./schemas.js";
 import {
   catalog,
+  containsCredential,
   instructions,
   credential,
   hash,
@@ -144,6 +145,8 @@ export class Workspace extends DurableObject {
       }
       const read = tools[tool].definition.annotations.readOnlyHint;
       const workspaceId = link.split("view_").pop();
+      const writes = (output) =>
+        !read && (output.draft || (!output.dryRun && tool !== "preview_edit"));
       const replay = !read && requestID != null;
       let key = replay
         ? await hash(JSON.stringify([tool, args, requestID]))
@@ -216,7 +219,7 @@ export class Workspace extends DurableObject {
           throw Error(
             "PNG exceeds 4.5 MB. Reduce size or select a smaller region.",
           );
-        if (replay && !output.dryRun) {
+        if (replay && writes(output)) {
           sql.exec("DELETE FROM recent_requests WHERE expires<=?", Date.now());
           sql.exec(
             "INSERT OR REPLACE INTO recent_requests VALUES (?,?)",
@@ -228,11 +231,7 @@ export class Workspace extends DurableObject {
           throw Error("Workspace storage limit reached");
         return output;
       });
-      if (
-        !tools[tool].definition.annotations.readOnlyHint &&
-        !payload.dryRun &&
-        (tool !== "preview_edit" || payload.draft)
-      )
+      if (writes(payload))
         await this.ctx.storage.setAlarm(Date.now() + lifetime);
       const content = [{ type: "text", text: JSON.stringify(payload) }];
       if (png)
@@ -259,19 +258,34 @@ export class Workspace extends DurableObject {
     try {
       const name = url.searchParams.get("name"),
         rev = Number(url.searchParams.get("revision")) || undefined;
-      if (p === "/api/state") return json(s.state());
+      if (p === "/api/state") {
+        const since = url.searchParams.get("since");
+        const state = s.changes(since === null ? null : Number(since));
+        return state === null
+          ? new Response(null, { status: 204 })
+          : json(state);
+      }
       if (p === "/api/draft")
         return binary(
           s.draft(name, Number(url.searchParams.get("id"))),
           "image/svg+xml",
           name,
         );
-      if (p === "/api/history")
+      if (p === "/api/history") {
+        const limit = Number(url.searchParams.get("limit"));
+        const before = Number(url.searchParams.get("before")) || undefined;
+        // Preserve the unpaged endpoint for older review tabs.
+        const { revisions: history, nextBefore } =
+          Number.isSafeInteger(limit) && limit > 0
+            ? s.historyPage(name, before, Math.min(limit, 100))
+            : { revisions: s.history(name) };
         return json({
-          history: s.history(name),
+          history,
+          nextBefore,
           drafts: s.drafts(name),
-          source: !!s.original(name),
+          source: !!s.originalOwner(name),
         });
+      }
       if (p === "/api/proof") {
         await setup(wasm, ...faces);
         const revision = rev ?? s.metadata(name).revision;
@@ -415,13 +429,7 @@ async function mcpRequest(req, env) {
         return result(inspect(tools.validate.schema.parse(input).svg, 0, 0));
       const { workspaceKey, ...args } = input;
       const { id, grant } = await session(workspaceKey, _meta);
-      const serialized = JSON.stringify(args);
-      if (
-        serialized.includes(workspaceKey) ||
-        /(?:ws_[A-Za-z0-9_-]{43}|rs_[0-9a-f]{64}_\d{13}_[A-Za-z0-9_-]{43})/.test(
-          serialized,
-        )
-      )
+      if (containsCredential(args, workspaceKey))
         return errorResult(
           "Keep the private workspaceKey out of artwork, filenames, and progress notes.",
         );

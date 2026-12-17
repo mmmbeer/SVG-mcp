@@ -317,3 +317,20 @@ test("LRU cache isolates workspaces, limits bytes and expires entries", () => {
   c.clear();
   assert.equal(c.get("a"), undefined);
 });
+
+test("idle polling retains quota enforcement without rewriting workspace credits or activity", () => {
+  const db = new Map();
+  const puts = [];
+  db.put = (key, value) => {
+    puts.push(key);
+    db.set(key, value);
+  };
+  const request = () => reserve(db, "a".repeat(64), "poll", 0, 100);
+  assert.ok(request().ok);
+  assert.equal(puts.length, 5);
+  assert.ok(
+    !puts.some((k) => k.startsWith("usage:") || k.startsWith("active:")),
+  );
+  for (let i = 1; i < 30; i++) assert.ok(request().ok);
+  assert.equal(request().reason, "poll quota");
+});

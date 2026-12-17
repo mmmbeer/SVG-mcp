@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { finish } from "./finish.js";
 import { listFonts } from "./fonts.js";
 import { reconstruct } from "./paints.js";
@@ -19,14 +20,36 @@ import { measure, apply } from "./vector.js";
 import { render, trace, segment } from "./images.js";
 import { tools } from "./schemas.js";
 
+// Inline legacy values start with XML. New references stay inside this workspace.
+const payloadKey = (svg) =>
+  "@" + createHash("sha256").update(svg).digest("hex");
+
+function operationSummary(results, detail) {
+  if (
+    detail === "full" ||
+    (detail !== "summary" &&
+      results.length <= 8 &&
+      JSON.stringify(results).length <= 4096)
+  )
+    return { results };
+  const warnings = [...new Set(results.flatMap((r) => r?.warnings ?? []))];
+  return {
+    operationCount: results.length,
+    ...(results.every((r) => Number.isInteger(r?.matches))
+      ? { matches: results.reduce((total, r) => total + r.matches, 0) }
+      : {}),
+    resultsOmitted: true,
+    ...(warnings.length ? { warnings } : {}),
+  };
+}
+
 export class Store {
   constructor(sql) {
     this.sql = sql;
     sql.exec(
       "CREATE TABLE IF NOT EXISTS art(name TEXT,revision INTEGER,svg TEXT,note TEXT,created INTEGER,PRIMARY KEY(name,revision));CREATE TABLE IF NOT EXISTS originals(name TEXT PRIMARY KEY,source BLOB);CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,note TEXT,name TEXT,percent INTEGER,created INTEGER)",
     );
-    // Separate metadata preserves historical rows and older writers. Missing
-    // metadata means the revision may still need legacy identifier handling.
+    // Legacy inline revisions without metadata may need deterministic identifiers.
     sql.exec(
       "CREATE TABLE IF NOT EXISTS art_stats(name TEXT,revision INTEGER,elements INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(name,revision)) WITHOUT ROWID",
     );
@@ -44,6 +67,15 @@ export class Store {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS checkpoints(name TEXT,label TEXT,revision INTEGER, PRIMARY KEY(name,label)); CREATE TABLE IF NOT EXISTS branches(name TEXT PRIMARY KEY,origin TEXT,revision INTEGER); CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY, name TEXT, base INTEGER, note TEXT, created INTEGER, svg TEXT)",
     );
+    sql.exec(`CREATE TABLE IF NOT EXISTS svg_payloads(key TEXT PRIMARY KEY,svg TEXT NOT NULL,saved INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS temporary_svg ON svg_payloads(saved) WHERE saved=0;
+      CREATE TABLE IF NOT EXISTS source_refs(name TEXT PRIMARY KEY,owner TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS draft_stats(id INTEGER PRIMARY KEY,elements INTEGER,bytes INTEGER,warnings TEXT);
+      CREATE TABLE IF NOT EXISTS heads(name TEXT PRIMARY KEY,revision INTEGER,created INTEGER,submitted TEXT)`);
+    if (!this.rows("SELECT 1 FROM heads LIMIT 1").length)
+      sql.exec(
+        "INSERT INTO heads(name,revision,created) SELECT name,max(revision),created FROM art GROUP BY name",
+      );
   }
   rows(query, ...args) {
     return this.sql.exec(query, ...args).toArray();
@@ -52,15 +84,34 @@ export class Store {
     return this.rows(
       `SELECT a.*, (SELECT max(d.id) FROM drafts d WHERE d.name=a.name AND d.base=a.revision) AS draft
         FROM (SELECT name,max(revision) AS revision,created FROM (
-        SELECT name,revision,created FROM art UNION ALL SELECT name,0,created FROM drafts WHERE base=0) GROUP BY name) a
+        SELECT name,revision,created FROM heads UNION ALL SELECT name,0,created FROM drafts WHERE base=0) GROUP BY name) a
         ORDER BY created DESC,name`,
     );
   }
-  state() {
+  state(limit = 100) {
     return {
       files: this.files(),
-      events: this.rows("SELECT * FROM log ORDER BY id DESC LIMIT 100"),
+      events: this.rows("SELECT * FROM log ORDER BY id DESC LIMIT ?", limit),
     };
+  }
+  changes(since) {
+    const cursor = this.rows("SELECT coalesce(max(id),0) AS id FROM log")[0].id;
+    if (since === cursor) return null;
+    if (
+      !Number.isSafeInteger(since) ||
+      since < 0 ||
+      since > cursor ||
+      cursor - since >= 100
+    )
+      return { cursor, ...this.state() };
+    const events = this.rows(
+      "SELECT * FROM log WHERE id>? ORDER BY id DESC LIMIT 100",
+      since,
+    );
+    // A new draft can expire older links in the retained timeline.
+    if (events.some((e) => e.draft === e.id))
+      return { cursor, ...this.state() };
+    return { cursor, delta: true, files: this.files(), events };
   }
   log(note, name = null, percent = null, revision = null, draft = null) {
     this.sql.exec(
@@ -76,7 +127,48 @@ export class Store {
     this.sql.exec("DELETE FROM log WHERE id <= (SELECT max(id)-250 FROM log)");
     return id;
   }
-  preview(name, base, svg, note) {
+  retain(svg, saved, key = payloadKey(svg)) {
+    this.sql.exec(
+      `INSERT INTO svg_payloads VALUES(?,?,?)
+      ON CONFLICT(key) DO UPDATE SET saved=1 WHERE saved=0 AND excluded.saved=1`,
+      key,
+      svg,
+      saved,
+    );
+    return key;
+  }
+  body(value) {
+    if (!value.startsWith("@")) return value;
+    const row = this.rows("SELECT svg FROM svg_payloads WHERE key=?", value)[0];
+    check(row, "Missing SVG data");
+    return row.svg;
+  }
+  share(name, revision, svg, note, stats) {
+    const key = payloadKey(svg);
+    const last = this.rows(
+      "SELECT id,base,note,svg FROM drafts WHERE name=? ORDER BY id DESC LIMIT 1",
+      name,
+    )[0];
+    let draft;
+    if (last?.base === revision && last.note === note && last.svg === key)
+      draft = last.id;
+    else {
+      draft = this.preview(name, revision, svg, note, key);
+      // Only a canonical draft validated against this immutable base can be promoted.
+      this.sql.exec(
+        "INSERT INTO draft_stats VALUES(?,?,?,?)",
+        draft,
+        stats.elements,
+        Buffer.byteLength(svg),
+        JSON.stringify(stats.warnings),
+      );
+    }
+    return {
+      draft,
+      commit: { tool: "commit_draft", arguments: { name, revision, draft } },
+    };
+  }
+  preview(name, base, svg, note, key = payloadKey(svg)) {
     const id = this.log(note, name, null, base);
     this.sql.exec("UPDATE log SET draft=? WHERE id=?", id, id);
     this.sql.exec(
@@ -86,7 +178,7 @@ export class Store {
       base,
       note,
       Date.now(),
-      svg,
+      this.retain(svg, 0, key),
     );
     // Keep temporary previews bounded independently from saved revisions.
     this.sql.exec(
@@ -94,6 +186,12 @@ export class Store {
     );
     this.sql.exec(
       "UPDATE log SET draft=NULL, revision=NULL, note=note || ' (draft expired)' WHERE draft IS NOT NULL AND draft NOT IN (SELECT id FROM drafts)",
+    );
+    this.sql.exec(
+      "DELETE FROM svg_payloads WHERE saved=0 AND key NOT IN (SELECT svg FROM drafts)",
+    );
+    this.sql.exec(
+      "DELETE FROM draft_stats WHERE id NOT IN (SELECT id FROM drafts)",
     );
     return id;
   }
@@ -110,7 +208,7 @@ export class Store {
       id,
     )[0];
     check(row, "This draft is no longer available");
-    return row.svg;
+    return this.body(row.svg);
   }
   revisionRow(name, revision, includeSvg) {
     // Use the composite key directly for historical lookups.
@@ -133,24 +231,43 @@ export class Store {
   get(name, revision) {
     const row = this.revisionRow(name, revision, true);
     const { elements, ...record } = row;
+    record.svg = this.body(record.svg);
     if (elements != null) return record;
     // Never make large legacy revisions unreadable just because adding IDs would exceed the limit.
     try {
-      return { ...record, svg: identify(row.svg, true) };
+      return { ...record, svg: identify(record.svg, true) };
     } catch (e) {
       if (!/identifiers/.test(e.message)) throw e;
       return record;
     }
   }
-  original(name) {
-    return this.rows("SELECT source FROM originals WHERE name=?", name)[0]
-      ?.source;
-  }
-  history(name) {
+  originalOwner(name) {
     return this.rows(
-      "SELECT revision,created,note,(SELECT group_concat(label, ' · ') FROM checkpoints c WHERE c.name=art.name AND c.revision=art.revision) AS checkpoint FROM art WHERE name=? ORDER BY revision DESC",
+      "SELECT name FROM originals WHERE name=? UNION ALL SELECT owner AS name FROM source_refs WHERE name=? LIMIT 1",
       name,
+      name,
+    )[0]?.name;
+  }
+  original(name) {
+    return this.rows(
+      "SELECT source FROM originals WHERE name=coalesce((SELECT owner FROM source_refs WHERE name=?),?)",
+      name,
+      name,
+    )[0]?.source;
+  }
+  history(name, before = Number.MAX_SAFE_INTEGER, limit = -1) {
+    return this.rows(
+      "SELECT revision,created,note,(SELECT group_concat(label, ' · ') FROM checkpoints c WHERE c.name=art.name AND c.revision=art.revision) AS checkpoint FROM art WHERE name=? AND revision<? ORDER BY revision DESC LIMIT ?",
+      name,
+      before,
+      limit,
     );
+  }
+  historyPage(name, before, limit = 20) {
+    const revisions = this.history(name, before, limit + 1);
+    if (revisions.length <= limit) return { revisions };
+    revisions.pop();
+    return { revisions, nextBefore: revisions.at(-1).revision };
   }
   checkRevision(a, row = this.metadata(a.name)) {
     if (row.revision !== a.revision) {
@@ -203,38 +320,81 @@ export class Store {
   }
   save(name, revision, svg, note, source, checked = false) {
     const m = parse(svg);
+    const clean = canonical(m);
+    if (!checked && revision > 1) protectLocks(this.get(name).svg, clean);
+    const key = payloadKey(clean);
+    return this.record(name, revision, note, {
+      key,
+      svg: clean,
+      elements: m.nodes.length,
+      bytes: Buffer.byteLength(clean),
+      warnings: m.warnings,
+      submitted: svg === clean ? key : payloadKey(svg),
+      source,
+    });
+  }
+  record(
+    name,
+    revision,
+    note,
+    { key, svg, elements, bytes, warnings, submitted, source },
+  ) {
     if (revision === 1) {
       check(
-        !this.rows("SELECT 1 FROM art WHERE name=?", name).length,
+        !this.rows("SELECT 1 FROM art WHERE name=? LIMIT 1", name).length,
         "Already exists: " + name,
       );
       check(
-        this.rows("SELECT count(DISTINCT name) AS n FROM art")[0].n < 100,
+        this.rows("SELECT count(*) AS n FROM heads")[0].n < 100,
         "Workspace limit is 100 files",
       );
+    } else {
+      const previous = this.rows(
+        "SELECT svg FROM art WHERE name=? AND revision=?",
+        name,
+        revision - 1,
+      )[0]?.svg;
+      if (
+        previous === key ||
+        (previous &&
+          !previous.startsWith("@") &&
+          this.get(name, revision - 1).svg === (svg ?? this.body(key)))
+      )
+        return { name, revision: revision - 1, changed: false, warnings };
     }
-    const clean = canonical(m);
-    if (!checked && revision > 1) protectLocks(this.get(name).svg, clean);
-    check(Buffer.byteLength(clean) <= 800000, "SVG exceeds 800 KB");
+    if (svg !== undefined) this.retain(svg, 1, key);
+    else
+      this.sql.exec(
+        "UPDATE svg_payloads SET saved=1 WHERE key=? AND saved=0",
+        key,
+      );
+    const created = Date.now();
     this.sql.exec(
       "INSERT INTO art(name,revision,svg,note,created) VALUES (?,?,?,?,?)",
       name,
       revision,
-      clean,
+      key,
       note,
-      Date.now(),
+      created,
+    );
+    this.sql.exec(
+      "INSERT OR REPLACE INTO heads VALUES(?,?,?,?)",
+      name,
+      revision,
+      created,
+      submitted ?? key,
     );
     this.sql.exec(
       "INSERT INTO art_stats VALUES(?,?,?,?)",
       name,
       revision,
-      m.nodes.length,
-      Buffer.byteLength(clean),
+      elements,
+      bytes,
     );
     if (source)
       this.sql.exec("INSERT INTO originals VALUES (?,?)", name, source);
     this.log(note, name, null, revision);
-    return { name, revision, warnings: m.warnings };
+    return { name, revision, warnings };
   }
   *archiveFiles(entries) {
     for (const { name, revision } of entries) {
@@ -266,26 +426,28 @@ export class Store {
       });
     if (tools[tool].feature || tool === "transaction") {
       const original = this.current(a);
-      const { svg, results } = apply(
+      const { svg, results, stats } = apply(
         original.svg,
         a.operations ?? [{ ...a, action: tool }],
         true,
       );
       const image = render({ svg }, a);
-      const meta = tool === "transaction" ? { results } : results[0];
+      const meta =
+        tool === "transaction"
+          ? operationSummary(results, a.detail)
+          : results[0];
       const saved = a.dryRun
         ? {
             name,
             revision,
             ...(a.showInReview
-              ? {
-                  draft: this.preview(
-                    name,
-                    revision,
-                    svg,
-                    note ?? "Proposed changes",
-                  ),
-                }
+              ? this.share(
+                  name,
+                  revision,
+                  svg,
+                  note ?? "Proposed changes",
+                  stats,
+                )
               : {}),
           }
         : this.save(name, revision + 1, svg, note ?? tool, undefined, true);
@@ -302,7 +464,7 @@ export class Store {
     }
     switch (tool) {
       case "workspace":
-        return this.state();
+        return this.state(a.eventLimit);
       case "review_link":
         return {
           url: link,
@@ -447,13 +609,21 @@ export class Store {
         return inspect(a.svg, 0, 0);
       case "read_svg":
         return this.get(name, revision);
-      case "inspect":
-        return inspect(this.get(name, revision).svg, a.offset, a.limit);
+      case "inspect": {
+        const row = this.get(name, revision);
+        const page = inspect(row.svg, a.offset, a.limit);
+        const next = (a.offset ?? 0) + page.elements.length;
+        return {
+          ...page,
+          revision: row.revision,
+          ...(next < page.total ? { nextOffset: next } : {}),
+        };
+      }
       case "measure":
         return measure(this.get(name, revision).svg, a.selector, a.offset);
       case "history":
         return {
-          revisions: this.history(name),
+          ...this.historyPage(name, a.before, a.limit),
           drafts: this.drafts(name),
           branch: this.rows(
             "SELECT origin,revision FROM branches WHERE name=?",
@@ -486,8 +656,10 @@ export class Store {
           1,
           base.svg,
           "Branched from " + name + " v" + base.revision,
-          this.original(name),
         );
+        const owner = this.originalOwner(name);
+        if (owner)
+          this.sql.exec("INSERT INTO source_refs VALUES(?,?)", a.as, owner);
         this.sql.exec(
           "INSERT INTO branches VALUES(?,?,?)",
           a.as,
@@ -525,38 +697,46 @@ export class Store {
         return render({ svg: a.svg }, a);
       case "publish_draft":
       case "commit_draft": {
-        if (revision === 0) check(!this.history(name).length, "Stale revision");
-        else this.current(a);
+        if (revision === 0)
+          check(
+            !this.rows("SELECT 1 FROM art WHERE name=? LIMIT 1", name).length,
+            "Stale revision",
+          );
+        else this.checkRevision(a);
         if (tool === "publish_draft") {
-          const svg = identify(a.svg);
+          const m = parse(a.svg);
+          const svg = canonical(m);
           if (revision) protectLocks(this.get(name).svg, svg);
           const image = render({ svg }, a);
           return {
             ...image,
-            draft: this.preview(
-              name,
-              revision,
-              svg,
-              note ?? "Work in progress",
-            ),
+            ...this.share(name, revision, svg, note ?? "Work in progress", {
+              elements: m.nodes.length,
+              warnings: m.warnings,
+            }),
             revision,
           };
         }
-        check(
-          this.drafts(name).some(
-            (d) => d.id === a.draft && d.base === revision,
-          ),
-          "Draft missing or stale",
-        );
-        return this.save(
+        const draft = this.rows(
+          "SELECT d.svg,t.elements,t.bytes,t.warnings FROM drafts d LEFT JOIN draft_stats t USING(id) WHERE d.name=? AND d.id=? AND d.base=?",
           name,
-          revision + 1,
-          this.draft(name, a.draft),
-          note ?? "Saved draft " + a.draft,
-        );
+          a.draft,
+          revision,
+        )[0];
+        check(draft, "Draft missing or stale");
+        const message = note ?? "Saved draft " + a.draft;
+        if (draft.elements != null)
+          return this.record(name, revision + 1, message, {
+            key: draft.svg,
+            elements: draft.elements,
+            bytes: draft.bytes,
+            warnings: JSON.parse(draft.warnings),
+          });
+        // Older drafts have no validation metadata.
+        return this.save(name, revision + 1, this.body(draft.svg), message);
       }
       case "restore":
-        this.current(a);
+        this.checkRevision(a);
         return this.save(
           name,
           revision + 1,
@@ -564,7 +744,22 @@ export class Store {
           "Restored revision " + a.from,
         );
       case "replace_svg":
-        this.current(a);
+        this.checkRevision(a);
+        // A repeated raw upload must not generate a second set of random IDs.
+        if (
+          this.rows(
+            "SELECT 1 FROM heads WHERE name=? AND revision=? AND submitted=?",
+            name,
+            revision,
+            payloadKey(a.svg),
+          ).length
+        )
+          return {
+            name,
+            revision,
+            changed: false,
+            warnings: parse(a.svg).warnings,
+          };
         return this.save(name, revision + 1, a.svg, note || "Updated artwork");
       case "edit":
       case "batch_edit": {
@@ -592,18 +787,33 @@ export class Store {
                   undefined,
                   true,
                 );
-          return { ...result, changed, results };
+          const summary = operationSummary(results, a.detail);
+          return {
+            ...result,
+            changed,
+            ...summary,
+            ...(summary.warnings
+              ? {
+                  warnings: [
+                    ...new Set([
+                      ...(result.warnings ?? []),
+                      ...summary.warnings,
+                    ]),
+                  ],
+                }
+              : {}),
+          };
         });
         return { dryRun: a.dryRun, files: rows };
       }
       case "preview_edit": {
         const original = this.current(a);
-        const { svg, results } = apply(original.svg, a.operations, true);
+        const { svg, results, stats } = apply(original.svg, a.operations, true);
         const image = render({ svg }, a, a.mode === "result" ? null : original);
-        const draft =
+        const shared =
           a.showInReview === false
-            ? undefined
-            : this.preview(
+            ? {}
+            : this.share(
                 name,
                 revision,
                 svg,
@@ -613,8 +823,9 @@ export class Store {
                       .map((o) => o.action)
                       .join(", ")
                       .slice(0, 285),
+                stats,
               );
-        return { results, ...image, draft };
+        return { ...operationSummary(results, a.detail), ...image, ...shared };
       }
       case "palette":
         return paints(parse(this.get(name, revision).svg));
@@ -627,7 +838,7 @@ export class Store {
           (!a.beforeName &&
             !a.beforeRevision &&
             row.revision === 1 &&
-            !!this.original(name));
+            !!this.originalOwner(name));
         const base = source
           ? { sourceOnly: true, source: this.original(name) }
           : this.get(
