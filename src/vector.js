@@ -2,7 +2,7 @@ import { finish } from "./finish.js";
 import { typography } from "./fonts.js";
 import { precision } from "./precision.js";
 import { illustration } from "./illustration.js";
-import { identify, protectLocks } from "./revisions.js";
+import { assignIds, snapshotLocks, verifyLocks } from "./revisions.js";
 import paper from "paper/dist/paper-core.js";
 import svgpath from "svgpath";
 import {
@@ -12,6 +12,7 @@ import {
   edit,
   sortCircles,
   parse,
+  validateDocument,
   serialize,
 } from "./svg.js";
 import { resizeNicks } from "./nicks.js";
@@ -188,10 +189,23 @@ export function measure(svg, selector, offset = 0) {
     project.remove();
   }
 }
-export function apply(svg, ops) {
+export function apply(svg, ops, canonicalInput = false) {
   const results = [];
+  let m = parse(svg);
+  let locked = svg.includes("data-locked");
+  let bytes = Buffer.byteLength(svg);
+  // The common paint-only case cannot change references, geometry, IDs or
+  // stylesheets. Bound the added bytes conservatively until the next flush.
+  let indexed =
+    canonicalInput &&
+    m.nodes.every(
+      (e) =>
+        e.hasAttribute("id") || /^(title|desc|metadata|style)$/.test(e.tagName),
+    );
   for (const op of ops) {
-    const m = parse(svg);
+    const locks = locked
+      ? snapshotLocks(m, op.action === "manage_layers" && op.mode === "unlock")
+      : [];
     let result;
     switch (op.action) {
       case "group":
@@ -247,14 +261,40 @@ export function apply(svg, ops) {
         result = precision(m, op);
     }
     results.push(result);
-    const after = identify(serialize(m.root));
-    protectLocks(
-      svg,
-      after,
-      op.action === "manage_layers" && op.mode === "unlock",
-    );
-    svg = after;
+    const paint =
+      op.action === "set" &&
+      Object.entries(op.attributes).every(
+        ([k, v]) =>
+          /^(fill|stroke|opacity|fill-opacity|stroke-opacity|stroke-width|color|stop-color|stop-opacity)$/.test(
+            k,
+          ) &&
+          (v === null ||
+            (/^[ #.a-zA-Z0-9%,()+-]{1,100}$/.test(String(v)) &&
+              !/url\s*\(/i.test(v))),
+      );
+    if (paint && indexed) {
+      for (const [key, v] of Object.entries(op.attributes))
+        if (v !== null)
+          bytes += result.matches * (4 + key.length + String(v).length);
+    } else {
+      m = validateDocument(m.doc);
+      assignIds(m);
+      indexed = true;
+      locked = m.nodes.some((e) => e.getAttribute("data-locked") === "true");
+      bytes = Infinity;
+    }
+    verifyLocks(locks, m);
+    // Preserve the intermediate limit, even if a later edit removes nodes.
+    if (bytes > 800000) {
+      svg = serialize(m.root);
+      bytes = Buffer.byteLength(svg);
+      check(bytes <= 800000, "SVG with identifiers exceeds 800 KB");
+    } else svg = null;
   }
-  parse(svg);
+  svg ??= serialize(m.root);
+  check(
+    Buffer.byteLength(svg) <= 800000,
+    "SVG with identifiers exceeds 800 KB",
+  );
   return { svg, results };
 }

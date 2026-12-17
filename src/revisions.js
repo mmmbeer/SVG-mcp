@@ -1,8 +1,11 @@
 import { parse, serialize, select, check } from "./svg.js";
 
 export function identify(svg, legacy = false) {
-  const m = parse(svg),
-    ids = new Set(m.nodes.map((e) => e.getAttribute("id")));
+  return canonical(parse(svg), legacy);
+}
+
+export function assignIds(m, legacy = false) {
+  const ids = m.ids;
   let i = 0;
   for (const el of m.nodes) {
     if (
@@ -15,9 +18,13 @@ export function identify(svg, legacy = false) {
       id =
         "fw-" + (legacy ? "legacy-" + ++i : crypto.randomUUID().slice(0, 13));
     } while (ids.has(id));
-    ids.add(id);
+    ids.set(id, el);
     el.setAttribute("id", id);
   }
+}
+
+export function canonical(m, legacy = false) {
+  assignIds(m, legacy);
   const result = serialize(m.root);
   check(
     Buffer.byteLength(result) <= 800000,
@@ -110,18 +117,35 @@ export function restoreElement(now, old, selector) {
   }
   return serialize(m.root);
 }
+// Capture immutable snapshots before mutating a shared request-local tree.
+export function snapshotLocks(m, unlock = false) {
+  const locks = [];
+  for (const [id, e] of m.ids) {
+    if (e.getAttribute("data-locked") !== "true") continue;
+    const copy = unlock ? e.cloneNode(true) : e;
+    if (unlock) copy.removeAttribute("data-locked");
+    locks.push({
+      id,
+      parentId: parent(e),
+      xml: serialize(e),
+      unlocked: unlock ? serialize(copy) : null,
+    });
+  }
+  return locks;
+}
+export function verifyLocks(locks, m) {
+  for (const { id, parentId, xml, unlocked } of locks) {
+    const n = m.ids.get(id);
+    check(
+      n &&
+        parent(n) === parentId &&
+        serialize(n) ===
+          (unlocked && !n.hasAttribute("data-locked") ? unlocked : xml),
+      "Unlock layer #" + id + " first",
+    );
+  }
+}
 export function protectLocks(before, after, unlock = false) {
   if (!before.includes("data-locked")) return;
-  const a = map(parse(before)),
-    b = map(parse(after));
-  for (const [id, e] of a)
-    if (e.getAttribute("data-locked") === "true") {
-      const n = b.get(id);
-      if (unlock && n && !n.hasAttribute("data-locked"))
-        e.removeAttribute("data-locked");
-      check(
-        n && parent(e) === parent(n) && serialize(n) === serialize(e),
-        "Unlock layer #" + id + " first",
-      );
-    }
+  verifyLocks(snapshotLocks(parse(before), unlock), parse(after));
 }

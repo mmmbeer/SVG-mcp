@@ -1,3 +1,4 @@
+import { imageInfo, checkMemory, planImage } from "./memory.js";
 import svgpath from "svgpath";
 import { areaSample, cropPixels, enhance, isolate } from "./preprocess.js";
 import { outline, centerline } from "./ink.js";
@@ -15,11 +16,16 @@ export function setup(module, ...ttfs) {
   fonts = ttfs.map((t) => new Uint8Array(t));
   return (ready ??= initWasm(module));
 }
-export function raster(bytes) {
+export function raster(bytes, reserved = 0) {
+  const info = imageInfo(bytes);
+  checkMemory(
+    info.decodeBytes + reserved,
+    "Crop or downsample the input before upload. Use 8-bit PNG for large images.",
+  );
   const checkSize = (w, h) =>
     check(
-      w > 0 && h > 0 && w * h <= 4000000 && Math.max(w, h) <= 8192,
-      "Use an image up to 4 megapixels",
+      w === info.width && h === info.height,
+      "Image dimensions changed during decode",
     );
   if (bytes[0] === 255 && bytes[1] === 216) {
     const img = jpeg.decode(bytes, {
@@ -30,8 +36,6 @@ export function raster(bytes) {
     checkSize(img.width, img.height);
     return img;
   }
-  check(bytes[0] === 137 && bytes.length >= 33, "Expected PNG or JPEG");
-  checkSize(bytes.readUInt32BE(16), bytes.readUInt32BE(20));
   const img = decode(bytes, { checkCrc: true }),
     { width, height, depth, palette } = img;
   checkSize(width, height);
@@ -52,6 +56,13 @@ export function raster(bytes) {
         mask;
     }
   }
+  if (
+    depth === 8 &&
+    c === 4 &&
+    raw instanceof Uint8Array &&
+    !Buffer.isBuffer(raw)
+  )
+    return { width, height, data: raw };
   const data = new Uint8Array(width * height * 4);
   const read = (i) => (depth === 16 ? raw[i] >>> 8 : raw[i]);
   for (let i = 0; i < width * height; i++) {
@@ -77,7 +88,9 @@ export function region(op) {
     "base64",
   );
   check(bytes.length <= 1200000, "Use an input under 1.2 MB");
-  const original = raster(bytes);
+  const original = imageInfo(bytes);
+  const maskBytes = op.maskBase64 ? Buffer.from(op.maskBase64, "base64") : null;
+  const maskInfo = maskBytes ? imageInfo(maskBytes) : null;
   const rect = op.region ?? [0, 0, original.width, original.height],
     [left, top, width, height] = rect;
   check(
@@ -107,13 +120,19 @@ export function region(op) {
           ),
         )
       : 512);
-  const img = fit(
-    op.region && (width !== original.width || height !== original.height)
-      ? cropPixels(original, rect)
-      : original,
-    requested,
-    false,
-  );
+  planImage(original, maskInfo, rect, requested, op);
+  // Keep only dimensions and compressed bytes once sampling finishes.
+  function sample(source, size, reserved = 0) {
+    const decoded = raster(source, reserved);
+    return fit(
+      width !== original.width || height !== original.height
+        ? cropPixels(decoded, rect)
+        : decoded,
+      size,
+      false,
+    );
+  }
+  const img = sample(bytes, requested);
   const { width: w, height: h, data } = img,
     x0 = 0,
     y0 = 0,
@@ -133,17 +152,8 @@ export function region(op) {
       op.foregroundSeeds.map(local),
       (op.backgroundSeeds ?? []).map(local),
     );
-  if (op.maskBase64) {
-    const mask = raster(Buffer.from(op.maskBase64, "base64"));
-    check(
-      mask.width === original.width && mask.height === original.height,
-      "Mask must match full source dimensions",
-    );
-    const m = fit(
-      op.region ? cropPixels(mask, rect) : mask,
-      Math.max(w, h),
-      false,
-    );
+  if (maskBytes) {
+    const m = sample(maskBytes, Math.max(w, h), data.byteLength);
     for (let i = 0; i < data.length; i += 4)
       data[i + 3] = Math.round(
         (data[i + 3] * m.data[i] * m.data[i + 3]) / 65025,
@@ -288,7 +298,10 @@ function quantized(img, op) {
   return Array.from(entries.values());
 }
 export function trace(op) {
-  const { bytes, original, img, rect, adjustments } = region(op);
+  const { bytes, original, img, rect, adjustments } = region({
+    ...op,
+    tracing: true,
+  });
   const engine = op.engine ?? "color",
     mono = engine !== "color";
   if (mono)
@@ -435,7 +448,7 @@ export function viewport(item, size, crop) {
 export function frame(item, size, crop) {
   if (item.sourceOnly) {
     check(!crop, "Use full view for source raster");
-    return fit(raster(Buffer.from(item.source)), size);
+    return fit(raster(Buffer.from(item.source), item.reserved ?? 0), size);
   }
   return pixels(viewport(item, size, crop).xml);
 }
@@ -467,7 +480,11 @@ export function pixels(xml) {
 export function render(item, op, before) {
   const a = frame(item, op.size ?? 768, op.crop);
   if (!before) return { png: encode(a), width: a.width, height: a.height };
-  const b = frame(before, op.size ?? 768, op.crop);
+  const b = frame(
+    { ...before, reserved: a.data.byteLength },
+    op.size ?? 768,
+    op.crop,
+  );
   const w = Math.max(a.width, b.width),
     height = Math.max(a.height, b.height);
   const width = op.mode === "split" ? w * 2 + 3 : w;
