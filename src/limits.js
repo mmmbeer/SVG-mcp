@@ -162,3 +162,19 @@ export function reserve(
     );
   return { ok: true };
 }
+
+// Workers support manual redirect handling on the pinned compatibility date.
+// Refuse all redirects before parsing either trusted feed.
+export async function fetchNetworks(url, request = fetch) {
+  const response = await request(url, {
+    redirect: "manual",
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "FairwaySVG-network-sync/1.0",
+    },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (response.status !== 200 || response.redirected)
+    throw Error("Unexpected network feed response");
+  return response;
+}

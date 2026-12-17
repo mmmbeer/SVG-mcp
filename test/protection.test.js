@@ -181,3 +181,18 @@ test("host isolation, bearer enforcement, edge throttling and owner-only review"
   env.LIMIT = { limit: () => ({ success: false }) };
   assert.equal((await req("/mcp")).status, 429);
 });
+test("connector retrieval uses Worker-compatible redirect handling and never follows redirects", async () => {
+  const { fetchNetworks, source } = await import("../src/limits.js");
+  const data = await fetchNetworks(source, async (url, init) => {
+    assert.equal(url, source);
+    assert.equal(init.redirect, "manual");
+    return Response.json({ ok: true });
+  });
+  assert.equal((await data.json()).ok, true);
+  await assert.rejects(
+    fetchNetworks(source, async () => Response.redirect("https://example.org")),
+  );
+  await assert.rejects(
+    fetchNetworks(source, async () => new Response("error", { status: 403 })),
+  );
+});

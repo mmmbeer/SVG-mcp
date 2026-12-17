@@ -1,3 +1,4 @@
+import { fetchNetworks } from "./limits.js";
 import initial from "./connector-snapshot.json";
 const backup =
   "https://raw.githubusercontent.com/mmmbeer/SVG-mcp/svg-connector-data/connectors.json";
@@ -73,16 +74,7 @@ export class Control extends DurableObject {
     for (const url of [source, backup]) {
       let failure = "fetch";
       try {
-        const res = await fetch(url, {
-          redirect: "error",
-          headers: {
-            Accept: "application/json",
-            "User-Agent": "FairwaySVG-network-sync/1.0",
-          },
-          signal: AbortSignal.timeout(9000),
-        });
-        failure = "HTTP " + res.status;
-        if (!res.ok) throw Error("source");
+        const res = await fetchNetworks(url);
         failure = "invalid snapshot";
         const data = await res.json(),
           list = prefixes(data),
@@ -100,7 +92,7 @@ export class Control extends DurableObject {
           { list, at, provider: url === source ? "OpenAI" : "Fairway mirror" },
           7 * day - (now - at),
         );
-        this.del("syncError");
+        this.del("refreshFailure");
         return;
       } catch {
         console.warn(
@@ -110,7 +102,7 @@ export class Control extends DurableObject {
         );
       }
     }
-    this.put("syncError", Date.now(), 3600000);
+    this.put("refreshFailure", Date.now(), 3600000);
   }
   async feed() {
     const now = Date.now();
@@ -124,12 +116,12 @@ export class Control extends DurableObject {
         },
         7 * day - (now - initial.at),
       );
-      this.del("syncError");
+      this.del("refreshFailure");
     }
     const feed = this.get("feed");
     if (
       (!feed || feed.provider === "bundled snapshot" || now - feed.at > day) &&
-      !this.get("syncError")
+      !this.get("refreshFailure")
     )
       await (this.pending ??= this.sync().finally(() => {
         this.pending = null;
@@ -154,7 +146,7 @@ export class Control extends DurableObject {
       ranges: feed?.list.length || 0,
       lastSync: feed?.at,
       provider: feed?.provider,
-      syncError: this.get("syncError"),
+      syncError: this.get("refreshFailure"),
       active: this.sql
         .exec(
           "SELECT k,v FROM records WHERE k GLOB 'active:*' AND expires>? ORDER BY expires DESC LIMIT 100",
