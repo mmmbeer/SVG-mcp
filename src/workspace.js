@@ -8,12 +8,13 @@ import { exportArtwork } from "./export.js";
 import { precision } from "./precision.js";
 import {
   identify,
+  canonical,
   differences,
   restoreElement,
   protectLocks,
 } from "./revisions.js";
-import { zipSync } from "fflate";
-import { paints, check, parse, serialize, inspect } from "./svg.js";
+import { inlineArchive, streamArchive } from "./archive.js";
+import { paints, check, parse, inspect } from "./svg.js";
 import { measure, apply } from "./vector.js";
 import { render, trace, segment } from "./images.js";
 import { tools } from "./schemas.js";
@@ -23,6 +24,11 @@ export class Store {
     this.sql = sql;
     sql.exec(
       "CREATE TABLE IF NOT EXISTS art(name TEXT,revision INTEGER,svg TEXT,note TEXT,created INTEGER,PRIMARY KEY(name,revision));CREATE TABLE IF NOT EXISTS originals(name TEXT PRIMARY KEY,source BLOB);CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,note TEXT,name TEXT,percent INTEGER,created INTEGER)",
+    );
+    // Separate metadata preserves historical rows and older writers. Missing
+    // metadata means the revision may still need legacy identifier handling.
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS art_stats(name TEXT,revision INTEGER,elements INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(name,revision)) WITHOUT ROWID",
     );
     // Keep old workspace databases and links usable. Backfill only versions
     // that already existed when a historical progress note was posted.
@@ -106,20 +112,34 @@ export class Store {
     check(row, "This draft is no longer available");
     return row.svg;
   }
-  get(name, revision) {
+  revisionRow(name, revision, includeSvg) {
+    // Use the composite key directly for historical lookups.
+    const select = includeSvg
+      ? "a.*,t.elements"
+      : "a.name,a.revision,t.elements,coalesce(t.bytes,length(CAST(a.svg AS BLOB))) AS bytes";
+    const current = revision == null;
     const row = this.rows(
-      "SELECT * FROM art WHERE name=? AND (? IS NULL OR revision=?) ORDER BY revision DESC LIMIT 1",
+      `SELECT ${select} FROM art a LEFT JOIN art_stats t USING(name,revision)
+       WHERE a.name=? ${current ? "ORDER BY a.revision DESC LIMIT 1" : "AND a.revision=?"}`,
       name,
-      revision ?? null,
-      revision ?? null,
+      ...(current ? [] : [revision]),
     )[0];
     check(row, "File or revision not found: " + name);
+    return row;
+  }
+  metadata(name, revision) {
+    return this.revisionRow(name, revision, false);
+  }
+  get(name, revision) {
+    const row = this.revisionRow(name, revision, true);
+    const { elements, ...record } = row;
+    if (elements != null) return record;
     // Never make large legacy revisions unreadable just because adding IDs would exceed the limit.
     try {
-      return { ...row, svg: identify(row.svg, true) };
+      return { ...record, svg: identify(row.svg, true) };
     } catch (e) {
       if (!/identifiers/.test(e.message)) throw e;
-      return row;
+      return record;
     }
   }
   original(name) {
@@ -132,13 +152,54 @@ export class Store {
       name,
     );
   }
-  current(a) {
-    const row = this.get(a.name);
-    check(
-      row.revision === a.revision,
-      "Stale revision for " + a.name + ". Latest is " + row.revision,
-    );
+  checkRevision(a, row = this.metadata(a.name)) {
+    if (row.revision !== a.revision) {
+      const e = new Error(
+        "Stale revision for " + a.name + ". Latest is " + row.revision,
+      );
+      e.details = {
+        code: "STALE_REVISION",
+        retryable: false,
+        name: a.name,
+        latestRevision: row.revision,
+      };
+      throw e;
+    }
     return row;
+  }
+  current(a) {
+    // Repeat inside the transaction after the asynchronous quota reservation.
+    return this.checkRevision(a, this.get(a.name));
+  }
+  preflight(tool, a) {
+    if (tool === "batch_edit") {
+      check(
+        new Set(a.files.map((f) => f.name)).size === a.files.length,
+        "Duplicate target",
+      );
+      return a.files.map((f) => this.checkRevision(f));
+    }
+    if (
+      tools[tool].feature ||
+      [
+        "edit",
+        "transaction",
+        "preview_edit",
+        "replace_svg",
+        "restore",
+        "restore_element",
+        "publish_draft",
+        "commit_draft",
+      ].includes(tool)
+    ) {
+      if (a.revision === 0) {
+        check(
+          !this.rows("SELECT 1 FROM art WHERE name=? LIMIT 1", a.name).length,
+          "Stale revision",
+        );
+      } else return [this.checkRevision(a)];
+    }
+    return [];
   }
   save(name, revision, svg, note, source, checked = false) {
     const m = parse(svg);
@@ -152,32 +213,51 @@ export class Store {
         "Workspace limit is 100 files",
       );
     }
-    const clean = identify(serialize(m.root));
+    const clean = canonical(m);
     if (!checked && revision > 1) protectLocks(this.get(name).svg, clean);
     check(Buffer.byteLength(clean) <= 800000, "SVG exceeds 800 KB");
     this.sql.exec(
-      "INSERT INTO art VALUES (?,?,?,?,?)",
+      "INSERT INTO art(name,revision,svg,note,created) VALUES (?,?,?,?,?)",
       name,
       revision,
       clean,
       note,
       Date.now(),
     );
+    this.sql.exec(
+      "INSERT INTO art_stats VALUES(?,?,?,?)",
+      name,
+      revision,
+      m.nodes.length,
+      Buffer.byteLength(clean),
+    );
     if (source)
       this.sql.exec("INSERT INTO originals VALUES (?,?)", name, source);
     this.log(note, name, null, revision);
     return { name, revision, warnings: m.warnings };
   }
+  *archiveFiles(entries) {
+    for (const { name, revision } of entries) {
+      if (revision) yield [name, Buffer.from(this.get(name, revision).svg)];
+    }
+  }
   zip(names) {
-    const files = {};
-    for (const n of names)
-      if (this.history(n).length) files[n] = Buffer.from(this.get(n).svg);
-      else check(this.drafts(n).length, "File not found: " + n);
-    return zipSync(files, { level: 4 });
+    const files = new Map(this.files().map((f) => [f.name, f]));
+    const entries = [...new Set(names)].map((name) => {
+      check(files.has(name), "File not found: " + name);
+      return files.get(name);
+    });
+    return inlineArchive(this.archiveFiles(entries));
+  }
+  zipStream() {
+    // Pin revisions before returning the response. Pull one file at a time.
+    return streamArchive(this.archiveFiles(this.files()));
   }
   execute(tool, input, link) {
     check(Object.hasOwn(tools, tool), "Unknown tool");
-    const a = tools[tool].schema.parse(input);
+    return this.executeValidated(tool, tools[tool].schema.parse(input), link);
+  }
+  executeValidated(tool, a, link) {
     const { name, revision, note } = a;
     if (tools[tool].query)
       return precision(parse(this.get(name, revision).svg), {
@@ -189,6 +269,7 @@ export class Store {
       const { svg, results } = apply(
         original.svg,
         a.operations ?? [{ ...a, action: tool }],
+        true,
       );
       const image = render({ svg }, a);
       const meta = tool === "transaction" ? { results } : results[0];
@@ -494,7 +575,7 @@ export class Store {
         );
         const rows = files.map((f) => {
           const row = this.current(f);
-          const { svg, results } = apply(row.svg, a.operations);
+          const { svg, results } = apply(row.svg, a.operations, true);
           const changed = row.svg !== svg;
           const result =
             a.dryRun || !changed
@@ -517,7 +598,7 @@ export class Store {
       }
       case "preview_edit": {
         const original = this.current(a);
-        const { svg, results } = apply(original.svg, a.operations);
+        const { svg, results } = apply(original.svg, a.operations, true);
         const image = render({ svg }, a, a.mode === "result" ? null : original);
         const draft =
           a.showInReview === false
@@ -559,7 +640,7 @@ export class Store {
       case "export_artwork":
         return exportArtwork(this, a, this.encodeWebp);
       case "export_batch":
-        return { base64: Buffer.from(this.zip(a.names)).toString("base64") };
+        return { base64: this.zip(a.names).toString("base64") };
     }
   }
 }

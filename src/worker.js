@@ -1,5 +1,7 @@
 import { gateway, control, unauthorized } from "./gateway.js";
-import { price } from "./limits.js";
+import { price, budget as defaults, quotaError } from "./limits.js";
+import { inlineLimit } from "./archive.js";
+import { cacheArguments, ImageCache } from "./cache.js";
 export { Control } from "./control.js";
 import webpWasm from "@jsquash/webp/codec/enc/webp_enc.wasm";
 import webpFactory from "@jsquash/webp/codec/enc/webp_enc.js";
@@ -86,13 +88,7 @@ export class Workspace extends DurableObject {
   get store() {
     return (this.db ??= new Store(this.ctx.storage.sql));
   }
-  images = new Map();
-  retain(key, value, size) {
-    if (size > 3000000) return;
-    if (this.images.size >= 3)
-      this.images.delete(this.images.keys().next().value);
-    this.images.set(key, value);
-  }
+  images = new ImageCache();
   async alarm() {
     this.images.clear();
     await this.ctx.storage.deleteAll();
@@ -147,21 +143,12 @@ export class Workspace extends DurableObject {
         });
       }
       const read = tools[tool].definition.annotations.readOnlyHint;
-      const cached =
-        read &&
-        [
-          "render",
-          "render_high_resolution",
-          "preview_svg",
-          "compare",
-          "export_artwork",
-          "validate_rendering",
-        ].includes(tool);
-      const key = await hash(
-        JSON.stringify([tool, args, read ? null : requestID]),
-      );
-      const sql = this.ctx.storage.sql;
+      const workspaceId = link.split("view_").pop();
       const replay = !read && requestID != null;
+      let key = replay
+        ? await hash(JSON.stringify([tool, args, requestID]))
+        : null;
+      const sql = this.ctx.storage.sql;
       if (replay) {
         sql.exec(
           "CREATE TABLE IF NOT EXISTS recent_requests (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
@@ -180,20 +167,29 @@ export class Workspace extends DurableObject {
         return errorResult(
           "Duplicate request. Check workspace history before retrying.",
         );
-      const hit = cached ? this.images.get(key) : null;
-      const charge = hit ? ["read", 1] : price(tool, args, read);
-      const budget = await control(this.env).spend(
-        link.split("view_").pop(),
-        ...charge,
-      );
-      if (!budget.ok)
-        return errorResult(
-          budget.reason + ". Retry after " + budget.seconds + " seconds.",
-        );
-      if (hit) {
-        if (this.images.get(key) === hit) return hit;
-        return errorResult("Workspace changed. Request the current revision.");
+      const store = this.store;
+      let cache, documents;
+      try {
+        args = tools[tool].schema.parse(args);
+        // Reject impossible batches before even looking up the target files.
+        documents =
+          tool === "batch_edit" && price(tool, args)[1] > defaults.workspace
+            ? []
+            : store.preflight(tool, args);
+        cache = read && cacheArguments(store, tool, args);
+      } catch (e) {
+        const b = await control(this.env).spend(workspaceId, "read", 1);
+        if (!b.ok) return errorResult(quotaError(b, "validation", {}));
+        return toolError(e);
       }
+      if (cache) key = await hash(JSON.stringify([tool, cache.args]));
+      const hit = cache ? this.images.get(key) : null;
+      const charge = hit ? ["read", 1] : price(tool, args, read, documents);
+      const budget = await control(this.env).spend(workspaceId, ...charge);
+      if (!budget.ok)
+        return errorResult(quotaError(budget, tool, args, documents));
+      if (hit && this.db === store && cache.current()) return hit;
+      if (hit) return changedResult();
       if (
         tools[tool].image ||
         ["render", "compare", "preview_edit", "edit", "batch_edit"].includes(
@@ -209,11 +205,17 @@ export class Workspace extends DurableObject {
         this.store.encodeWebp = ({ data, width, height }, quality) =>
           module.encode(data, width, height, { ...defaultOptions, quality });
       }
-      const store = this.store;
+      // No await between checking the revision snapshot and executing the tool.
+      if (this.db !== store || (cache && !cache.current()))
+        return changedResult();
       const { png, ...payload } = this.ctx.storage.transactionSync(() => {
         if (duplicate())
           throw Error("Duplicate request. Check workspace history.");
-        const output = store.execute(tool, args, link);
+        const output = store.executeValidated(tool, args, link);
+        if (output.png?.byteLength > inlineLimit)
+          throw Error(
+            "PNG exceeds 4.5 MB. Reduce size or select a smaller region.",
+          );
         if (replay && !output.dryRun) {
           sql.exec("DELETE FROM recent_requests WHERE expires<=?", Date.now());
           sql.exec(
@@ -222,7 +224,6 @@ export class Workspace extends DurableObject {
             Date.now() + 120000,
           );
         }
-        if (!read) this.images.clear();
         if (this.ctx.storage.sql.databaseSize > 48000000)
           throw Error("Workspace storage limit reached");
         return output;
@@ -240,15 +241,15 @@ export class Workspace extends DurableObject {
           mimeType: "image/png",
           data: Buffer.from(png).toString("base64"),
         });
-      if (cached)
-        this.retain(
+      if (cache)
+        this.images.retain(
           key,
           { content },
-          content.reduce((n, v) => n + (v.text || v.data).length, 0),
+          content.reduce((n, v) => n + Buffer.byteLength(v.text || v.data), 0),
         );
       return { content };
     } catch (e) {
-      return errorResult(e.message);
+      return toolError(e);
     }
   }
   async fetch(req) {
@@ -273,10 +274,12 @@ export class Workspace extends DurableObject {
         });
       if (p === "/api/proof") {
         await setup(wasm, ...faces);
-        const item = s.get(name, rev);
-        const key = "proof:" + name + ":" + item.revision;
-        const png = this.images.get(key) ?? render(item, { size: 768 }).png;
-        this.retain(key, png, png.byteLength);
+        const revision = rev ?? s.metadata(name).revision;
+        const key = "proof:" + name + ":" + revision;
+        const png =
+          this.images.get(key) ??
+          render(s.get(name, revision), { size: 768 }).png;
+        this.images.retain(key, png, png.byteLength);
         return binary(png, "image/png", "proof.png");
       }
       if (p === "/api/svg")
@@ -292,11 +295,7 @@ export class Workspace extends DurableObject {
         );
       }
       if (p === "/api/zip")
-        return binary(
-          s.zip(s.files().map((f) => f.name)),
-          "application/zip",
-          "artwork.zip",
-        );
+        return binary(s.zipStream(), "application/zip", "artwork.zip");
       return failure("Not found", 404);
     } catch (e) {
       return failure(e.message);
@@ -306,8 +305,24 @@ export class Workspace extends DurableObject {
 
 const errorResult = (message) => ({
   isError: true,
-  content: [{ type: "text", text: String(message).slice(0, 1400) }],
+  content: [
+    {
+      type: "text",
+      text:
+        typeof message === "string"
+          ? message.slice(0, 1400)
+          : JSON.stringify(message),
+    },
+  ],
 });
+const toolError = (e) =>
+  errorResult(e.details ? { ...e.details, message: e.message } : e.message);
+const changedResult = () =>
+  errorResult({
+    code: "STALE_REVISION",
+    retryable: false,
+    message: "Workspace changed. Request the current revision.",
+  });
 const result = (value) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
 });
@@ -354,10 +369,7 @@ async function mcpRequest(req, env) {
           "setup",
           ...price(name, input, name === "validate"),
         );
-        if (!b.ok)
-          return errorResult(
-            b.reason + ". Retry after " + b.seconds + " seconds.",
-          );
+        if (!b.ok) return errorResult(quotaError(b, name, input));
       }
       if (name === "create_workspace") {
         if (Object.keys(input).length)
@@ -403,10 +415,11 @@ async function mcpRequest(req, env) {
         return result(inspect(tools.validate.schema.parse(input).svg, 0, 0));
       const { workspaceKey, ...args } = input;
       const { id, grant } = await session(workspaceKey, _meta);
+      const serialized = JSON.stringify(args);
       if (
-        JSON.stringify(args).includes(workspaceKey) ||
+        serialized.includes(workspaceKey) ||
         /(?:ws_[A-Za-z0-9_-]{43}|rs_[0-9a-f]{64}_\d{13}_[A-Za-z0-9_-]{43})/.test(
-          JSON.stringify(args),
+          serialized,
         )
       )
         return errorResult(
@@ -422,7 +435,7 @@ async function mcpRequest(req, env) {
         data.id,
       );
     } catch (e) {
-      return errorResult(e.message);
+      return toolError(e);
     }
   });
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -499,7 +512,7 @@ async function route(req, env) {
       { error: b.reason },
       {
         status: b.reason === "paused" ? 503 : 429,
-        headers: { "Retry-After": String(b.seconds) },
+        headers: b.seconds ? { "Retry-After": String(b.seconds) } : {},
       },
     );
   return env.WORKSPACES.getByName(id).fetch(new Request(u.href));

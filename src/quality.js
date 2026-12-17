@@ -16,7 +16,7 @@ export function evaluate(store, o, cross) {
       bytes.length <= 3000000 && bytes[0] === 137,
       "Use a reference PNG up to 3 MB",
     );
-    reference = raster(bytes);
+    reference = raster(bytes, img.data.byteLength);
   } else {
     const source = store.original(o.name);
     check(source, "No original raster is attached to this file");

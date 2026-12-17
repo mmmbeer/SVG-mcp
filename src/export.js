@@ -1,4 +1,5 @@
-import { zipSync, zlibSync } from "fflate";
+import { zlibSync } from "fflate";
+import { inlineArchive, inlineLimit } from "./archive.js";
 import paper from "paper/dist/paper-core.js";
 import { parse, serialize, check } from "./svg.js";
 import { proof } from "./proof.js";
@@ -45,8 +46,7 @@ function optimized(m) {
   }
   return serialize(m.root);
 }
-function layers(m) {
-  const files = Object.create(null);
+function* layers(m) {
   const layers = Array.from(m.root.childNodes).filter(
     (e) =>
       e.tagName &&
@@ -57,7 +57,7 @@ function layers(m) {
     "Select artwork with 1 to 100 top-level layers",
   );
   let total = 0;
-  layers.forEach((e, i) => {
+  for (const [i, e] of layers.entries()) {
     const svg = m.root.cloneNode(false);
     for (const c of Array.from(m.root.childNodes))
       if (c === e || ["style", "defs", "title", "desc"].includes(c.tagName))
@@ -65,29 +65,47 @@ function layers(m) {
     const data = Buffer.from(serialize(svg));
     total += data.length;
     check(total < 12000000, "Layer export too large");
-    files[
+    yield [
       i +
         1 +
         "-" +
         (e.getAttribute("data-layer") || e.getAttribute("id") || e.tagName)
           .replace(/[^a-zA-Z0-9_-]/g, "_")
           .slice(0, 80) +
-        ".svg"
-    ] = data;
-  });
-  return zipSync(files, { level: 4 });
+        ".svg",
+      data,
+    ];
+  }
 }
-function symbols(rows) {
-  const out = parse('<svg xmlns="http://www.w3.org/2000/svg"/>');
-  const ids = [];
-  rows.forEach(({ name, svg }, i) => {
-    const m = parse(svg),
+function symbols(store, o) {
+  const rows = [
+    store.metadata(o.name, o.revision),
+    ...(o.additionalNames ?? []).map((n) => store.metadata(n)),
+  ];
+  const limit =
+    "Symbol sheet exceeds 6,000 elements or 800 KB. Select fewer files.";
+  // One outer SVG, plus a symbol and a wrapper group replacing each root.
+  let count = 1,
+    bytes = 0;
+  for (const row of rows) {
+    count += (row.elements ?? 1) + 1;
+    bytes += row.bytes;
+    check(count <= 6000 && bytes <= 800000, limit);
+  }
+  const ids = [],
+    parts = [];
+  let written = 0;
+  rows.forEach(({ name, revision, elements }, i) => {
+    const out = parse('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const m = parse(store.get(name, revision).svg),
       prefix = "s" + i + "-",
       id = prefix + name.slice(0, -4).replace(/[^a-zA-Z0-9_-]/g, "_");
     check(
       m.box && !m.nodes.some((e) => e.tagName === "style"),
       "Symbols require viewBox and presentation attributes",
     );
+    if (elements == null) count += m.nodes.length - 1;
+    check(count <= 6000, limit);
     ids.push(id);
     const symbol = create(out, out.root, "symbol", {
       id,
@@ -113,11 +131,17 @@ function symbols(rows) {
       )
         group.setAttribute(a.name, a.value);
     if (m.root.hasAttribute("xmlns:xlink"))
-      out.root.setAttribute("xmlns:xlink", m.root.getAttribute("xmlns:xlink"));
+      symbol.setAttribute("xmlns:xlink", m.root.getAttribute("xmlns:xlink"));
     for (const c of Array.from(m.root.childNodes))
       group.appendChild(out.doc.importNode(c, true));
+    const wrapped = serialize(out.root);
+    const part = wrapped.slice(wrapped.indexOf(">") + 1, -"</svg>".length);
+    written += Buffer.byteLength(part);
+    check(written <= 800000, limit);
+    parts.push(part);
   });
-  const svg = serialize(out.root);
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg">' + parts.join("") + "</svg>";
   parse(svg);
   return { data: svg, ids };
 }
@@ -472,8 +496,9 @@ function print(row, m, o, warnings) {
   );
 }
 export function exportArtwork(store, o, encoder) {
-  const row = store.get(o.name, o.revision),
-    m = parse(row.svg),
+  const row = o.format === "symbol" ? null : store.get(o.name, o.revision),
+    m =
+      row && !["png", "webp", "svg"].includes(o.format) ? parse(row.svg) : null,
     warnings = [];
   let data, ids;
   check(
@@ -488,13 +513,10 @@ export function exportArtwork(store, o, encoder) {
       data = optimized(m);
       break;
     case "symbol":
-      ({ data, ids } = symbols([
-        row,
-        ...(o.additionalNames ?? []).map((n) => store.get(n)),
-      ]));
+      ({ data, ids } = symbols(store, o));
       break;
     case "layers_zip":
-      data = layers(m);
+      data = inlineArchive(layers(m));
       break;
     case "dxf":
       data = dxf(m, o, warnings);
@@ -511,9 +533,9 @@ export function exportArtwork(store, o, encoder) {
       break;
   }
   const [extension, mimeType] = types[o.format],
-    bytes = Buffer.from(data);
+    bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
   check(
-    bytes.length <= 4500000,
+    bytes.length <= inlineLimit,
     "Export exceeds 4.5 MB. Reduce preview size or simplify artwork",
   );
   return {

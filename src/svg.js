@@ -75,6 +75,12 @@ export function parse(source) {
       throw Error(msg);
     },
   }).parseFromString(source, "image/svg+xml");
+  return validateDocument(doc);
+}
+
+// Rebuild indexes and geometry metadata after structural changes without
+// discarding the live DOM. The external input boundary still parses XML.
+export function validateDocument(doc) {
   const root = doc.documentElement;
   check(root?.tagName === "svg", "Expected SVG document");
   if (!root.hasAttribute("xmlns")) root.setAttribute("xmlns", ns);
@@ -183,7 +189,17 @@ export function parse(source) {
     warnings.add(
       "Physical scale is ambiguous. Supply unitsPerInch or set matching dimensions",
     );
-  return { doc, root, nodes, box, w, h, unitsPerInch, warnings: [...warnings] };
+  return {
+    doc,
+    root,
+    nodes,
+    ids,
+    box,
+    w,
+    h,
+    unitsPerInch,
+    warnings: [...warnings],
+  };
 }
 function inches(s) {
   const m = s?.trim().match(/^([\d.eE+-]+)(mm|cm|in|px|pt|pc|q)?$/i);
@@ -232,6 +248,10 @@ export function select(model, selector = "*") {
     return nodes.slice(+selector.slice(1), +selector.slice(1) + 1);
   check(match && selector, "Use tag, #id, .class, tag.class, * or @index");
   const [, tag, prefix, key] = match;
+  if (prefix === "#" && model.ids) {
+    const el = model.ids.get(key);
+    return el && (!tag || tag === "*" || el.tagName === tag) ? [el] : [];
+  }
   return nodes.filter(
     (el) =>
       (!tag || tag === "*" || el.tagName === tag) &&
