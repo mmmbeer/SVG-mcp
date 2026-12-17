@@ -243,4 +243,8 @@ PDF and EPS preserve supported solid vector shapes. PDF also supports isolated o
 - Run `npm ci`, `npm test` and `npx wrangler deploy --dry-run` with Node 24. The Worker pins the production origin. Use a separate test environment with its own origin, passkey, control object and connector fixture for integration tests.
 - Cloudflare Workers Builds runs the tests and deploys main with `npx wrangler deploy`. Static assets, a rate limiter, the custom domain and SQLite-backed Durable Objects are configured in `wrangler.jsonc`. Change the domain and rate-limit namespace before deploying a fork.
 
+## License
+
+SVG MCP is available under the [MIT License](LICENSE). Third-party dependencies and fonts retain their own licenses.
+
 The vector engine uses Clipper, Paper.js, svgpath and svg-path-properties. ImageTracerJS provides tracing. resvg renders PNG previews. jSquash encodes WebP. Inter, Lora and Roboto Mono are distributed under the SIL Open Font License. See the pinned dependencies for license notices.
