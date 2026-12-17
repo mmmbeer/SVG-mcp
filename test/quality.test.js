@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -386,5 +387,24 @@ test("high-resolution export is PNG-only and preserves appearance across strips"
   assert.throws(
     () => s.execute("export_artwork", { name, format: "webp", size: 1400 }),
     /Only PNG/,
+  );
+});
+
+test("tile culling keeps strokes, transformed fills and curves crossing the tile", () => {
+  const s = store(
+    '<path fill="red" d="M1 1L4 1L4 4Z"/><path fill="blue" d="M1 2Q50 98 99 2Z"/><path stroke="#00ff00" stroke-width="6" d="M0 39H100"/><g transform="translate(42 45)"><path d="M0 0L16 0L16 10Z"/></g>',
+  );
+  // The previous renderer's decoded RGBA bytes for this tile. A crop of a
+  // separate full render has slightly different curve antialiasing.
+  const { data } = decode(
+    s.execute("render_high_resolution", {
+      name,
+      size: 800,
+      tile: [320, 320, 160, 160],
+    }).png,
+  );
+  assert.equal(
+    createHash("sha256").update(data).digest("hex"),
+    "ae9d77c32c57d769d3fad3d1995fc9854777ac96efab95bc191bf822a518eb28",
   );
 });

@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/workspace.js";
 import {
   reviewRows,
+  mergeState,
+  pollDelay,
   versions,
   prior,
   target,
@@ -106,4 +108,88 @@ test("first load and file switches always use the requested artwork", () => {
   const rows = reviewRows(withDraft, null, "a.svg", "a.svg", [previous]);
   assert.equal(rows[0].revision, -2);
   assert.equal(rows[1], previous);
+});
+
+test("cursor skips idle reads, merges progress and resets expired draft links", () => {
+  const s = new Store(database()),
+    name = "a.svg";
+  s.save(name, 1, "<svg/>", "New");
+  let state = s.changes(null);
+  assert.equal(s.changes(state.cursor), null);
+  s.execute("progress", { name, note: "New progress" });
+  const update = s.changes(state.cursor);
+  assert.equal(update.delta, true);
+  assert.equal(update.events.length, 1);
+  state = mergeState(state, update);
+  assert.deepEqual(state, s.changes(null));
+  for (let i = 0; i < 13; i++) {
+    s.preview(name, 1, "<svg/>", "Preview " + i);
+    state = mergeState(state, s.changes(state.cursor));
+  }
+  assert.equal(
+    state.events.filter((e) => e.note.endsWith("(draft expired)")).length,
+    1,
+  );
+  for (let i = 0; i < 150; i++) s.log("Progress " + i);
+  assert.deepEqual(s.changes(state.cursor), s.changes(null));
+  assert.equal(s.changes(null).events.length, 100);
+  assert.equal(s.execute("workspace", {}).events.length, 8);
+  assert.equal(s.execute("workspace", { eventLimit: 0 }).events.length, 0);
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 100].map(pollDelay),
+    [3000, 6000, 12000, 24000, 30000, 30000],
+  );
+});
+
+test("pagination is stable across new saves and branches share original data after reopening", () => {
+  const sql = database(),
+    name = "a.svg";
+  const s = new Store(sql),
+    bytes = new Uint8Array([1, 2, 3]);
+  const svg = (n) => '<svg id="a"><rect id="r" width="' + n + '"/></svg>';
+  s.save(name, 1, svg(1), "first", bytes);
+  for (let i = 2; i <= 24; i++) s.save(name, i, svg(i), "save");
+  const first = s.execute("history", { name });
+  assert.equal(first.revisions.length, 20);
+  s.save(name, 25, svg(25), "new");
+  const rest = s.execute("history", { name, before: first.nextBefore });
+  assert.deepEqual(
+    rest.revisions.map((r) => r.revision),
+    [4, 3, 2, 1],
+  );
+  assert.equal(rest.nextBefore, undefined);
+  s.execute("branch", { name, as: "b.svg" });
+  s.execute("branch", { name: "b.svg", as: "c.svg" });
+  s.execute("restore", { name, revision: 25, from: 1 });
+  const reopened = new Store(sql);
+  assert.equal(reopened.rows("SELECT count(*) AS n FROM originals")[0].n, 1);
+  assert.deepEqual(reopened.original("c.svg"), bytes);
+  assert.equal(reopened.originalOwner("c.svg"), name);
+  assert.equal(reopened.get(name).svg, reopened.get(name, 1).svg);
+  assert.equal(reopened.get("c.svg").svg, reopened.get(name, 25).svg);
+  assert.equal(
+    reopened.rows("SELECT count(*) AS n FROM svg_payloads")[0].n,
+    25,
+  );
+  assert.equal(reopened.files().find((f) => f.name === name).revision, 26);
+});
+
+test("eviction collects temporary data and keeps promoted drafts and legacy revisions readable", () => {
+  const sql = database(),
+    s = new Store(sql),
+    name = "a.svg";
+  sql.exec("INSERT INTO drafts VALUES(1,'a.svg',0,'Legacy',1,'<svg/>')");
+  s.execute("commit_draft", { name, revision: 0, draft: 1 });
+  const stored = s.get(name).svg;
+  for (let i = 0; i < 16; i++)
+    s.preview(name, 1, '<svg id="r' + i + '"/>', "Proposed");
+  assert.equal(
+    s.rows("SELECT count(*) AS n FROM svg_payloads WHERE saved=0")[0].n,
+    12,
+  );
+  assert.equal(new Store(sql).get(name).svg, stored);
+  assert.throws(
+    () => s.execute("commit_draft", { name, revision: 1, draft: 1 }),
+    /missing/,
+  );
 });

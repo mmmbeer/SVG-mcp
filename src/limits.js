@@ -227,8 +227,9 @@ export function reserve(
     );
   db.put("day:" + slot, daily, 2 * day);
   db.put("month:" + month, monthly, 35 * day);
-  db.put(workKey, used + cost, 2 * day);
-  if (/^[a-f0-9]{64}$/.test(workspace))
+  // Keep all request counters, but idle review traffic spends no credits.
+  if (cost) db.put(workKey, used + cost, 2 * day);
+  if (cost && /^[a-f0-9]{64}$/.test(workspace))
     db.put(
       "active:" + workspace.slice(0, 12),
       { last: now, credits: used + cost },

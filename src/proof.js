@@ -1,4 +1,5 @@
 import { Zlib } from "fflate";
+import svgpath from "svgpath";
 import { check, serialize, setAttrs } from "./svg.js";
 import { DOMParser } from "@xmldom/xmldom";
 import { Resvg } from "@resvg/resvg-wasm";
@@ -18,6 +19,38 @@ function chunk(type, data) {
   b.writeUInt32BE(~crc >>> 0, b.length - 4);
   return b;
 }
+// Resvg normalizes fills into absolute lines and Beziers. The convex hull
+// of their control points conservatively encloses every point on the curve.
+// Keep strokes and unfamiliar commands rather than underestimate their ink.
+function pathBox(el) {
+  if (
+    el.tagName !== "path" ||
+    el.hasAttribute("transform") ||
+    (el.hasAttribute("stroke") && el.getAttribute("stroke") !== "none")
+  )
+    return null;
+  const data = el.getAttribute("d") || "";
+  // Avoid allocating a second large command list for a single complex path.
+  if (data.length > 65536) return null;
+  const path = svgpath(data);
+  if (path.err) return null;
+  let x = Infinity,
+    y = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (const [op, ...points] of path.segments) {
+    if (op === "Z" || op === "z") continue;
+    if (!["M", "L", "C", "Q"].includes(op)) return null;
+    for (let j = 0; j < points.length; j += 2) {
+      x = Math.min(x, points[j]);
+      right = Math.max(right, points[j]);
+      y = Math.min(y, points[j + 1]);
+      bottom = Math.max(bottom, points[j + 1]);
+    }
+  }
+  return Number.isFinite(x + y + right + bottom) ? [x, y, right, bottom] : null;
+}
+
 // Resolve CSS, text, percentages and instances in the full viewport. resvg
 // cannot allocate a compositing layer far outside a small output tile.
 // Compute bounds in document coordinates once and cull those layers.
@@ -32,9 +65,8 @@ function prepare(xml) {
   check(normalized.length <= 6000000, "Reduce proof complexity");
   const doc = new DOMParser().parseFromString(normalized, "image/svg+xml");
   const root = doc.documentElement;
-  const groups = Array.from(root.getElementsByTagName("g"));
   let budget = 0;
-  const boxes = groups.map((g) => {
+  function groupBox(g) {
     if (!["opacity", "mask", "clip-path"].some((k) => g.hasAttribute(k)))
       return null;
     let part = serialize(g);
@@ -62,28 +94,53 @@ function prepare(xml) {
     } finally {
       r.free();
     }
-  });
+  }
+  // Compile the normalized document once. Keep definitions intact and
+  // preserve drawing order and nested compositing boundaries.
+  const opening = (el) => serialize(el.cloneNode(false)).replace(/\/>$/, ">");
+  const fragments = [];
+  function compile(parent, transformed = false) {
+    for (let el = parent.firstChild; el; el = el.nextSibling) {
+      if (el.nodeType !== 1) continue;
+      if (el.tagName === "g") {
+        const entry = { xml: opening(el), box: groupBox(el) };
+        fragments.push(entry);
+        compile(el, transformed || el.hasAttribute("transform"));
+        fragments.push({ xml: "</g>" });
+        entry.end = fragments.length;
+      } else {
+        fragments.push({
+          xml: serialize(el),
+          box: transformed ? null : pathBox(el),
+        });
+      }
+    }
+  }
+  compile(root);
+  const shell = root.cloneNode(false);
   return (width, height, view, pad) => {
-    const clone = root.cloneNode(true);
+    setAttrs(shell, {
+      width,
+      height,
+      viewBox: view.join(" "),
+      preserveAspectRatio: "none",
+    });
     const [x, y, w, h] = view;
-    Array.from(clone.getElementsByTagName("g")).forEach((g, i) => {
-      const b = boxes[i];
+    const parts = [opening(shell)];
+    for (let i = 0; i < fragments.length;) {
+      const { box: b, xml, end } = fragments[i++];
       if (
         b &&
         (b[2] < x - pad ||
           b[0] > x + w + pad ||
           b[3] < y - pad ||
           b[1] > y + h + pad)
-      )
-        g.parentNode.removeChild(g);
-    });
-    setAttrs(clone, {
-      width,
-      height,
-      viewBox: view.join(" "),
-      preserveAspectRatio: "none",
-    });
-    return serialize(clone);
+      ) {
+        if (end) i = end;
+      } else parts.push(xml);
+    }
+    parts.push("</svg>");
+    return parts.join("");
   };
 }
 // Resolve the original aspect ratio once, then translate the same projection for each strip.
@@ -122,6 +179,9 @@ export function proof(item, o) {
   const dy =
     (h - vb[3] * sy) *
     (aspect.includes("YMin") ? 0 : aspect.includes("YMax") ? 1 : 0.5);
+  const stride = width * 4;
+  // Zlib consumes each chunk synchronously.
+  const buffer = new Uint8Array((stride + 1) * rows);
   for (let top = 0; top < height; top += rows) {
     const n = Math.min(rows, height - top);
     const view = [
@@ -133,15 +193,14 @@ export function proof(item, o) {
     const strip = pixels(
       tile ? tile(width, n, view, 1 / Math.min(sx, sy)) : xml,
     );
-    const stride = width * 4,
-      scan = new Uint8Array((stride + 1) * n);
+    const scan = buffer.subarray(0, (stride + 1) * n);
     for (let j = 0; j < n; j++) {
       const start = j * (stride + 1);
       scan[start] = 1;
-      for (let k = 0; k < stride; k++) {
-        const i = j * stride + k;
-        scan[start + 1 + k] = strip.data[i] - (k < 4 ? 0 : strip.data[i - 4]);
-      }
+      const line = j * stride;
+      for (let k = 0; k < 4; k++) scan[start + 1 + k] = strip.data[line + k];
+      for (let k = 4; k < stride; k++)
+        scan[start + 1 + k] = strip.data[line + k] - strip.data[line + k - 4];
     }
     z.push(scan, top + n === height);
   }
