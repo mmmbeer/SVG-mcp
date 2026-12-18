@@ -1,3 +1,5 @@
+import { draw, refreshConstraints } from "./drawing.js";
+import { component } from "./components.js";
 import { finish } from "./finish.js";
 import { typography } from "./fonts.js";
 import { precision } from "./precision.js";
@@ -189,7 +191,7 @@ export function measure(svg, selector, offset = 0) {
     project.remove();
   }
 }
-export function apply(svg, ops, canonicalInput = false) {
+export function apply(svg, ops, canonicalInput = false, ctx = {}) {
   const results = [];
   let m = parse(svg);
   let locked = svg.includes("data-locked");
@@ -257,8 +259,13 @@ export function apply(svg, ops, canonicalInput = false) {
       case "clean_artwork":
         result = illustration(m, op);
         break;
+      case "manage_styles":
+      case "manage_symbols":
+      case "manage_appearance":
+        result = component(m, op, ctx);
+        break;
       default:
-        result = precision(m, op);
+        result = op.params ? draw(m, op, ctx) : precision(m, op);
     }
     results.push(result);
     const paint =
@@ -290,6 +297,13 @@ export function apply(svg, ops, canonicalInput = false) {
       bytes = Buffer.byteLength(svg);
       check(bytes <= 800000, "SVG with identifiers exceeds 800 KB");
     } else svg = null;
+  }
+  if (m.root.hasAttribute("data-fw-constraints")) {
+    const locks = snapshotLocks(m);
+    refreshConstraints(m);
+    m = validateDocument(m.doc);
+    verifyLocks(locks, m);
+    svg = null;
   }
   svg ??= serialize(m.root);
   check(

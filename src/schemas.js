@@ -1,3 +1,11 @@
+import {
+  extraActions,
+  discovery,
+  queryFields,
+  renderFields,
+  checks,
+  variantFields,
+} from "./capabilities.js";
 import { z } from "zod";
 const str = z.string(),
   num = z.number(),
@@ -306,7 +314,8 @@ const studioOps = {
 };
 const features = { ...geometryOps, ...illustrationOps, ...studioOps };
 
-const actions = z.discriminatedUnion("action", [
+export const actions = z.discriminatedUnion("action", [
+  ...extraActions,
   ...Object.entries(features).map(([action, [, fields]]) =>
     z.strictObject({ action: z.literal(action), ...fields }),
   ),
@@ -407,6 +416,13 @@ function operationDescriptor() {
     Object.assign(properties, fields);
     for (const value of fields.mode?.enum ?? []) modes.add(value);
   }
+  properties.params = {
+    type: "object",
+    properties: {},
+    additionalProperties: true,
+    description:
+      "For advanced operations request workspace with operation set to the action name for exact fields.",
+  };
   properties.palette.maxItems = 256;
   properties.tolerance = { type: "number", exclusiveMinimum: 0 };
   properties.action = { type: "string", enum: names };
@@ -441,6 +457,8 @@ function add(name, description, shape, readOnly = false) {
   });
   if (inputSchema.properties.operations)
     inputSchema.properties.operations.items = operationInput;
+  if (inputSchema.properties.variants)
+    inputSchema.properties.variants.items.properties.bindings.properties = {};
   delete inputSchema.$schema;
   tools[name] = {
     schema,
@@ -458,8 +476,8 @@ function add(name, description, shape, readOnly = false) {
 }
 add(
   "workspace",
-  "List artwork, revisions and recent progress. All documents in this workspace are private to the key and any review link you issue.",
-  { eventLimit: ix.max(100).default(8) },
+  "List artwork and progress. Use capabilities:true or search to discover operations, operation for exact schema and example, recipe to inspect saved steps. All documents in this workspace are private to the key and any review link you issue.",
+  { ...discovery, eventLimit: ix.max(100).default(8) },
   true,
 );
 add(
@@ -493,8 +511,13 @@ add(
 );
 add(
   "inspect",
-  "List element indices, attributes, scale, path lengths, warnings and endpoints.",
-  { ...target, offset: ix.optional(), limit: rev.max(200).default(20) },
+  "List element indices, attributes, scale, path lengths, warnings and endpoints. Filter with selector, paint, inside or region. Analyze visibility, symmetry, regions or library and run checks against beforeRevision.",
+  {
+    ...target,
+    ...queryFields,
+    offset: ix.optional(),
+    limit: rev.max(200).default(20),
+  },
   true,
 );
 add(
@@ -533,7 +556,12 @@ add(
     tolerance: pos.optional(),
   },
 );
-add("render", "Render a revision or region as a PNG image.", preview, true);
+add(
+  "render",
+  "Render a revision or region as a PNG image. Set view for inspection, regions or a contact sheet.",
+  { ...preview, ...renderFields },
+  true,
+);
 add(
   "compare",
   "Return a PNG comparison and changed-pixel count. Diff is pink for removed opacity and teal for additions or color changes. Default baseline is previous revision or trace source.",
@@ -681,8 +709,16 @@ for (const [action, [desc, fields]] of Object.entries(features)) {
 }
 add(
   "transaction",
-  "Render ordered operations privately. Set dryRun false to commit all changes as one revision, or showInReview true to share a draft.",
-  { ...current, ...ops, showInReview: bool, size: preview.size },
+  "Use workspace operation for params. Render ordered operations privately. Optional checks gate commits. Save a recipe or create variants with scalar bindings. Set dryRun false to commit all changes as one revision, or showInReview true to share a draft.",
+  {
+    ...current,
+    ...ops,
+    ...variantFields,
+    checks: checks.optional(),
+    proofSize: ix.min(64).max(768).optional(),
+    showInReview: bool,
+    size: preview.size,
+  },
 );
 tools.transaction.image = true;
 

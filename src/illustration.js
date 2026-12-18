@@ -11,13 +11,13 @@ function one(m, sel) {
   check(matches.length === 1, "Choose one element for " + sel);
   return matches[0];
 }
-function defs(m) {
+export function defs(m) {
   return (
     m.nodes.find((e) => e.tagName === "defs" && e.parentNode === m.root) ??
     create(m, m.root, "defs", {})
   );
 }
-function paint(e, values) {
+export function paint(e, values) {
   let style = e.getAttribute("style");
   if (style) {
     style = style

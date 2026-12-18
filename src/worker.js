@@ -173,7 +173,7 @@ export class Workspace extends DurableObject {
       const store = this.store;
       let cache, documents;
       try {
-        args = tools[tool].schema.parse(args);
+        args = store.prepare(tools[tool].schema.parse(args));
         // Reject impossible batches before even looking up the target files.
         documents =
           tool === "batch_edit" && price(tool, args)[1] > defaults.workspace
@@ -194,6 +194,7 @@ export class Workspace extends DurableObject {
       if (hit && this.db === store && cache.current()) return hit;
       if (hit) return changedResult();
       if (
+        (tool === "inspect" && (args.analysis || args.checks)) ||
         tools[tool].image ||
         ["render", "compare", "preview_edit", "edit", "batch_edit"].includes(
           tool,
