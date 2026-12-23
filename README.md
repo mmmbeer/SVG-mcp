@@ -23,14 +23,16 @@ When the host supplies OpenAI subject or session metadata, the workspace also re
 Pair your browser while the original chat still has access. You can use an existing workspace. Keep the complete review link.
 
 1. Open the review link. Choose **Connect agent** and expand **Resume in another chat**.
-2. Copy the browser fingerprint. Give it to the original agent and ask it to call `pair_browser` with that fingerprint. The browser keeps a separate random secret locally.
+2. Copy the browser fingerprint. Give it to the original agent and ask it to call `pair_browser` with that fingerprint. The browser stores a separate non-exportable signing key for each workspace in IndexedDB. Share only the public fingerprint.
 3. Give the new agent the review link and ask it to call `resume_workspace` with the `view_…` portion as `workspaceId`.
 4. Paste the approval code from the new chat into the same paired browser within 10 minutes. Choose **Approve editing**. Approve only requests you initiated.
 5. Tell the new agent to continue. It calls `workspace` with its new private session key. Access lasts 24 hours from the request and covers the whole workspace.
 
 Sign in with your owner passkey before viewing a review link. A new chat never needs the original editing key. A returned session key cannot enroll a browser. Pairing a new fingerprint invalidates the previous one and all resumed sessions. To revoke access without pairing another browser, have the original agent call `pair_browser` without a fingerprint. Up to 16 active approvals are retained.
 
-Clearing site data loses the browser secret. If you have neither the original editing session nor a paired browser, download the SVGs through the review link and import them into a new project. The previous revision history stays with the old project. The usual 30-day inactivity limit still applies.
+The browser signs the workspace ID and approval code. Existing pairings upgrade on the next successful approval. The browser sends the previous secret once with the signed approval and removes the local copy after the server replaces the old fingerprint. Reload older review tabs before approving a request.
+
+Clearing site data removes the signing key. If you have neither the original editing session nor a paired browser, download the SVGs through the review link and import them into a new project. The previous revision history stays with the old project. The usual 30-day inactivity limit still applies.
 
 ## Owner access and limits
 

@@ -1,3 +1,4 @@
+import { transformPath } from "./transforms.js";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import svgpath from "svgpath";
 import { svgPathProperties } from "svg-path-properties";
@@ -362,15 +363,11 @@ export function edit(model, op) {
           el.tagName === "path",
           "Convert shapes to paths before baking path transforms",
         );
-        const value = el.getAttribute("transform");
-        check(
-          value &&
-            /^(?:\s*(?:matrix|translate|rotate|scale|skew[XY])\s*\([\d.,+ eE-]+\)\s*)+$/.test(
-              value,
-            ),
+        const p = transformPath(
+          el.getAttribute("d"),
+          el.getAttribute("transform"),
           "Expected a path with an SVG transform",
         );
-        const p = svgpath(el.getAttribute("d")).transform(value);
         if (op.precision !== undefined) p.round(op.precision);
         el.setAttribute("d", p.toString());
         el.removeAttribute("transform");

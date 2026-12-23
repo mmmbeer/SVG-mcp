@@ -54,7 +54,8 @@ import {
   newKey,
   project,
   session,
-  approve,
+  grantApproval,
+  verifyApproval,
 } from "./access.js";
 import { inspect } from "./svg.js";
 const lifetime = 30 * 86400000;
@@ -62,14 +63,15 @@ const lifetime = 30 * 86400000;
 const json = Response.json.bind(Response);
 const failure = (message, status = 400) => json({ error: message }, { status });
 const MAX = 6000000;
-async function body(req) {
-  if (Number(req.headers.get("Content-Length")) > MAX)
-    throw Error("Request exceeds 6 MB");
+async function body(req, limit = MAX) {
+  const tooLarge =
+    limit === MAX ? "Request exceeds 6 MB" : "Approval request too large";
+  if (Number(req.headers.get("Content-Length")) > limit) throw Error(tooLarge);
   const parts = [];
   let n = 0;
   for await (const chunk of req.body || []) {
     n += chunk.length;
-    if (n > MAX) throw Error("Request exceeds 6 MB");
+    if (n > limit) throw Error(tooLarge);
     parts.push(chunk);
   }
   return JSON.parse(Buffer.concat(parts).toString());
@@ -99,10 +101,9 @@ export class Workspace extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + lifetime);
     await this.ctx.storage.put("anonymous", true);
   }
-  async allow(secret, challenge) {
-    const fingerprint = await hash(secret);
+  async allow(proof) {
     return this.ctx.storage.transaction(async (tx) => {
-      const state = approve(await tx.get("recovery"), fingerprint, challenge);
+      const state = grantApproval(await tx.get("recovery"), proof);
       await tx.put("recovery", state);
       return true;
     });
@@ -486,19 +487,18 @@ async function route(req, env) {
     )
       return failure("Same origin only", 403);
     try {
-      const { workspaceId, secret, challenge } = await body(req);
+      const input = await body(req, 2048);
+      const { workspaceId } = input;
       if (
-        [workspaceId, secret, challenge].some((x) => typeof x !== "string") ||
-        !/^view_[0-9a-f]{64}$/.test(workspaceId) ||
-        !/^[0-9a-f]{64}$/.test(secret)
+        typeof workspaceId !== "string" ||
+        !/^view_[0-9a-f]{64}$/.test(workspaceId)
       )
         return failure("Invalid request");
-      const b = await control(env).spend(workspaceId.slice(5), "edit", 3);
+      const id = workspaceId.slice(5);
+      const b = await control(env).spend(id, "edit", 3);
       if (!b.ok) return failure(b.reason, 429);
-      await env.WORKSPACES.getByName(workspaceId.slice(5)).allow(
-        secret,
-        challenge,
-      );
+      const proof = await verifyApproval(input);
+      await env.WORKSPACES.getByName(id).allow(proof);
       return json({ approved: true });
     } catch {
       return failure(
